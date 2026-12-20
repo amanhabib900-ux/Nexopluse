@@ -832,13 +832,26 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
   position: absolute;
   top: 32px;
   right: 0;
-  width: 242px;
+  width: 262px;
   padding: 10px;
   border-radius: var(--radius-md);
   background: var(--bg-panel);
   border: 1px solid var(--border-default);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
   z-index: 30;
+}
+.ci-menu-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ci-group-lbl {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 6px 6px 2px;
 }
 .ci-row {
   display: flex;
@@ -1924,4 +1937,412 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
     font-size: 10.5px;
   }
   .corr-row-head { padding-left: 8px; }
+}
+
+/* Natural-Language Strategy Builder (Split Pane + Node Graph + Side Inspector) */
+.sb-split {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.sb-canvas-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sb-graph-area {
+  position: relative;
+  flex: 1;
+  min-height: 360px;
+  overflow: auto;
+  background:
+    radial-gradient(circle, rgba(148, 163, 184, 0.16) 1px, transparent 1px) 0 0 / 20px 20px,
+    var(--bg-chart);
+  border-top: 1px solid var(--border-subtle);
+}
+.sb-graph-stage {
+  position: relative;
+  width: 1020px;
+  height: 400px;
+}
+.sb-edges-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sb-node {
+  position: absolute;
+  width: 158px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+  cursor: grab;
+  user-select: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.sb-node:active { cursor: grabbing; }
+.sb-node:hover { border-color: var(--accent); }
+.sb-node.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 12px 28px rgba(0, 0, 0, 0.35);
+}
+.sb-node-type {
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.sb-node-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-top: 2px;
+  color: var(--text-primary);
+}
+.sb-node-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-inspector {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 230px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 20;
+}
+@media (max-width: 1100px) {
+  .sb-split { grid-template-columns: 1fr; }
+}
+
+/* AI Assistant StrategyCard + Responsive BacktestWorkspacePanel */
+.ai-split-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.ai-split-wrap.bt-open {
+  grid-template-columns: minmax(0, 1fr) 440px;
+}
+.bt-btn-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bt-btn-state.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.bt-btn-state.is-cached {
+  border-color: var(--bull);
+  color: var(--bull-bright);
+}
+.bt-ws-panel {
+  position: sticky;
+  top: 72px;
+  max-height: calc(100vh - 90px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-color: var(--accent);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+}
+.bt-ws-body {
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.bt-ws-backdrop {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .ai-split-wrap.bt-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bt-ws-backdrop.open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.6);
+    backdrop-filter: blur(4px);
+    z-index: 60;
+  }
+  .bt-ws-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(440px, 96vw);
+    max-height: 100vh;
+    border-radius: 0;
+    z-index: 61;
+  }
+}
+
+/* Strategy Builder Enhanced Sticky P&L Banner */
+.sb-sticky-pnl {
+  position: sticky;
+  top: 62px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-topbar);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+/* Split-pane pipeline status, Web Worker progress bar & watchlist star */
+.sb-pipe-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 700 9.5px/1.2 var(--font-mono);
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+.sb-pipe-pill.ok {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.sb-pipe-pill.warn {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+.sb-prog-track {
+  position: relative;
+  height: 14px;
+  margin: 0 14px 10px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+.sb-prog-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #06b6d4, #10b981);
+  transition: width 120ms linear;
+}
+.sb-prog-lbl {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 9.5px/1 var(--font-mono);
+  color: var(--text-primary);
+}
+.sb-star-btn {
+  font-size: 15px;
+  color: var(--text-muted);
+  line-height: 1;
+}
+.sb-star-btn.starred {
+  color: #f59e0b;
+}
+
+/* Prominent Win Rate Hero Summary Grid (Strategy Builder Backtest Panel) */
+.sb-wr-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.15fr) minmax(0, 2.35fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.sb-wr-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1.5px solid var(--border-default);
+  outline: none;
+  cursor: help;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.sb-wr-hero.good {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.14), var(--bg-card) 70%);
+}
+.sb-wr-hero.low {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: linear-gradient(145deg, rgba(239, 68, 68, 0.13), var(--bg-card) 70%);
+}
+.sb-wr-hero.idle {
+  border-style: dashed;
+}
+.sb-wr-hero:focus-visible {
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35);
+}
+.sb-wr-value {
+  font-size: clamp(1.9rem, 3.2vw, 2.55rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--text-muted);
+}
+.sb-wr-hero.good .sb-wr-value { color: var(--bull); }
+.sb-wr-hero.low .sb-wr-value { color: var(--bear); }
+.sb-wr-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.sb-wr-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.sb-wr-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-muted);
+  transition: width 240ms ease;
+}
+.sb-wr-hero.good .sb-wr-bar > span { background: var(--bull); }
+.sb-wr-hero.low .sb-wr-bar > span { background: var(--bear); }
+.sb-wr-tooltip {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 25;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-topbar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong, var(--border-default));
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.sb-wr-hero:hover .sb-wr-tooltip,
+.sb-wr-hero:focus .sb-wr-tooltip,
+.sb-wr-hero:focus-within .sb-wr-tooltip {
+  opacity: 1;
+  transform: translateY(0);
+}
+.sb-wr-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Strategy Builder Accessible Indicators Dropdown & Configurable Params */
+.sb-ind-wrap {
+  position: relative;
+}
+.sb-ind-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(320px, 86vw);
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+  z-index: 40;
+}
+.sb-ind-scroll {
+  max-height: 330px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+.sb-ind-item {
+  padding: 5px 6px;
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+.sb-ind-item:hover { background: var(--bg-card-hover); }
+.sb-ind-item.active { background: rgba(59, 130, 246, 0.10); }
+.sb-ind-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+  padding-left: 22px;
+}
+.sb-ind-pf {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.sb-ind-pf input {
+  width: 50px;
+  padding: 2px 4px;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+.sb-ind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-card);
+}
+.sb-ind-chip button {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+.sb-ind-chip button:hover { color: var(--bear); }
+@media (max-width: 1120px) {
+  .sb-wr-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .sb-wr-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

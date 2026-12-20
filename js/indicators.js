@@ -111,6 +111,230 @@
     return sma(tr, p);
   }
 
+  function vwap(candles) {
+    const out = new Array(candles.length).fill(null);
+    let cumPV = 0, cumV = 0;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const tp = (c.high + c.low + c.close) / 3;
+      const v = Math.max(0, Number(c.volume) || 0);
+      cumPV += tp * v;
+      cumV += v;
+      out[i] = cumV > 0 ? cumPV / cumV : tp;
+    }
+    return out;
+  }
+
+  function keltner(candles, period, mult) {
+    const p = period || 20, m = mult || 1.5;
+    const closes = candles.map((c) => c.close);
+    const mid = ema(closes, p);
+    const atrArr = atr(candles, 10);
+    const upper = new Array(candles.length).fill(null);
+    const lower = new Array(candles.length).fill(null);
+    for (let i = 0; i < candles.length; i++) {
+      if (mid[i] !== null && atrArr[i] !== null) {
+        upper[i] = mid[i] + m * atrArr[i];
+        lower[i] = mid[i] - m * atrArr[i];
+      }
+    }
+    return { upper, mid, lower };
+  }
+
+  function donchian(candles, period) {
+    const p = period || 20;
+    const upper = new Array(candles.length).fill(null);
+    const lower = new Array(candles.length).fill(null);
+    const mid = new Array(candles.length).fill(null);
+    for (let i = p - 1; i < candles.length; i++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - p + 1; j <= i; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      upper[i] = hi;
+      lower[i] = lo;
+      mid[i] = (hi + lo) / 2;
+    }
+    return { upper, mid, lower };
+  }
+
+  function supertrend(candles, period, mult) {
+    const p = period || 10, m = mult || 3;
+    const atrArr = atr(candles, p);
+    const line = new Array(candles.length).fill(null);
+    const dir = new Array(candles.length).fill(1); // 1 = bull, -1 = bear
+    let fUpper = 0, fLower = 0, trend = 1;
+    for (let i = 0; i < candles.length; i++) {
+      const a = atrArr[i];
+      if (a === null) continue;
+      const hl2 = (candles[i].high + candles[i].low) / 2;
+      const bUpper = hl2 + m * a;
+      const bLower = hl2 - m * a;
+      if (i === 0 || line[i - 1] === null) {
+        fUpper = bUpper; fLower = bLower;
+        trend = candles[i].close >= hl2 ? 1 : -1;
+      } else {
+        const pc = candles[i - 1].close;
+        fUpper = (bUpper < fUpper || pc > fUpper) ? bUpper : fUpper;
+        fLower = (bLower > fLower || pc < fLower) ? bLower : fLower;
+        if (trend === 1 && candles[i].close < fLower) trend = -1;
+        else if (trend === -1 && candles[i].close > fUpper) trend = 1;
+      }
+      dir[i] = trend;
+      line[i] = trend === 1 ? fLower : fUpper;
+    }
+    return { line, dir };
+  }
+
+  function ichimoku(candles) {
+    const hlMid = (idx, p) => {
+      if (idx < p - 1) return null;
+      let hi = -Infinity, lo = Infinity;
+      for (let j = idx - p + 1; j <= idx; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      return (hi + lo) / 2;
+    };
+    const tenkan = candles.map((_, i) => hlMid(i, 9));
+    const kijun = candles.map((_, i) => hlMid(i, 26));
+    const spanA = candles.map((_, i) => (tenkan[i] !== null && kijun[i] !== null ? (tenkan[i] + kijun[i]) / 2 : null));
+    const spanB = candles.map((_, i) => hlMid(i, 52));
+    return { tenkan, kijun, spanA, spanB };
+  }
+
+  function parabolicSar(candles, step, maxStep) {
+    const s = step || 0.02, ms = maxStep || 0.2;
+    const out = new Array(candles.length).fill(null);
+    if (candles.length < 3) return out;
+    let bull = candles[1].close >= candles[0].close;
+    let af = s;
+    let ep = bull ? candles[0].high : candles[0].low;
+    let sar = bull ? candles[0].low : candles[0].high;
+    out[0] = sar;
+    for (let i = 1; i < candles.length; i++) {
+      const c = candles[i], prev = candles[i - 1];
+      sar = sar + af * (ep - sar);
+      if (bull) {
+        sar = Math.min(sar, prev.low, i > 1 ? candles[i - 2].low : prev.low);
+        if (c.low < sar) {
+          bull = false; sar = ep; ep = c.low; af = s;
+        } else if (c.high > ep) {
+          ep = c.high; af = Math.min(ms, af + s);
+        }
+      } else {
+        sar = Math.max(sar, prev.high, i > 1 ? candles[i - 2].high : prev.high);
+        if (c.high > sar) {
+          bull = true; sar = ep; ep = c.high; af = s;
+        } else if (c.low < ep) {
+          ep = c.low; af = Math.min(ms, af + s);
+        }
+      }
+      out[i] = sar;
+    }
+    return out;
+  }
+
+  function stochastic(candles, kPeriod, dPeriod) {
+    const kp = kPeriod || 14, dp = dPeriod || 3;
+    const k = new Array(candles.length).fill(null);
+    for (let i = kp - 1; i < candles.length; i++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - kp + 1; j <= i; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      k[i] = hi > lo ? ((candles[i].close - lo) / (hi - lo)) * 100 : 50;
+    }
+    const d = new Array(candles.length).fill(null);
+    for (let i = kp - 1 + dp - 1; i < candles.length; i++) {
+      let sum = 0, cnt = 0;
+      for (let j = i - dp + 1; j <= i; j++) {
+        if (k[j] !== null) { sum += k[j]; cnt++; }
+      }
+      d[i] = cnt ? sum / cnt : null;
+    }
+    return { k, d };
+  }
+
+  function adx(candles, period) {
+    const p = period || 14;
+    const n = candles.length;
+    const adxArr = new Array(n).fill(null);
+    const pdi = new Array(n).fill(null);
+    const mdi = new Array(n).fill(null);
+    if (n <= p * 2) return { adx: adxArr, plusDI: pdi, minusDI: mdi };
+    const tr = [], pdm = [], mdm = [];
+    for (let i = 1; i < n; i++) {
+      const up = candles[i].high - candles[i - 1].high;
+      const dn = candles[i - 1].low - candles[i].low;
+      pdm.push(up > dn && up > 0 ? up : 0);
+      mdm.push(dn > up && dn > 0 ? dn : 0);
+      tr.push(Math.max(candles[i].high - candles[i].low, Math.abs(candles[i].high - candles[i - 1].close), Math.abs(candles[i].low - candles[i - 1].close)));
+    }
+    let sTr = 0, sP = 0, sM = 0;
+    for (let i = 0; i < p; i++) { sTr += tr[i]; sP += pdm[i]; sM += mdm[i]; }
+    const dx = [];
+    for (let i = p; i < tr.length; i++) {
+      sTr = sTr - sTr / p + tr[i];
+      sP = sP - sP / p + pdm[i];
+      sM = sM - sM / p + mdm[i];
+      const plus = sTr > 0 ? (sP / sTr) * 100 : 0;
+      const minus = sTr > 0 ? (sM / sTr) * 100 : 0;
+      pdi[i + 1] = plus; mdi[i + 1] = minus;
+      dx.push(plus + minus > 0 ? (Math.abs(plus - minus) / (plus + minus)) * 100 : 0);
+      if (dx.length === p) {
+        let avg = dx.reduce((a, b) => a + b, 0) / p;
+        adxArr[i + 1] = avg;
+      } else if (dx.length > p) {
+        adxArr[i + 1] = (adxArr[i] * (p - 1) + dx[dx.length - 1]) / p;
+      }
+    }
+    return { adx: adxArr, plusDI: pdi, minusDI: mdi };
+  }
+
+  function cci(candles, period) {
+    const p = period || 20;
+    const tp = candles.map((c) => (c.high + c.low + c.close) / 3);
+    const out = new Array(candles.length).fill(null);
+    for (let i = p - 1; i < tp.length; i++) {
+      let sum = 0;
+      for (let j = i - p + 1; j <= i; j++) sum += tp[j];
+      const mean = sum / p;
+      let md = 0;
+      for (let j = i - p + 1; j <= i; j++) md += Math.abs(tp[j] - mean);
+      md /= p;
+      out[i] = md > 0 ? (tp[i] - mean) / (0.015 * md) : 0;
+    }
+    return out;
+  }
+
+  function obv(candles) {
+    const out = new Array(candles.length).fill(0);
+    for (let i = 1; i < candles.length; i++) {
+      const v = Math.max(0, Number(candles[i].volume) || 0);
+      if (candles[i].close > candles[i - 1].close) out[i] = out[i - 1] + v;
+      else if (candles[i].close < candles[i - 1].close) out[i] = out[i - 1] - v;
+      else out[i] = out[i - 1];
+    }
+    return out;
+  }
+
+  function williamsR(candles, period) {
+    const p = period || 14;
+    const out = new Array(candles.length).fill(null);
+    for (let i = p - 1; i < candles.length; i++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - p + 1; j <= i; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      out[i] = hi > lo ? ((hi - candles[i].close) / (hi - lo)) * -100 : -50;
+    }
+    return out;
+  }
+
   function fibonacci(candles, startIdx, endIdx) {
     const slice = candles.slice(startIdx || 0, endIdx || candles.length);
     if (!slice.length) return null;
@@ -252,12 +476,25 @@
     const lastClose = closes[closes.length - 1] || 0;
     const sma20 = sma(closes, 20);
     const sma50 = sma(closes, 50);
+    const sma200 = sma(closes, 200);
     const ema20 = ema(closes, 20);
     const ema50 = ema(closes, 50);
+    const ema200 = ema(closes, 200);
     const bb = bollinger(closes, 20, 2);
     const rsiArr = rsi(closes, 14);
     const macdObj = macd(closes, 12, 26, 9);
     const atrArr = atr(candles, 14);
+    const vwapArr = vwap(candles);
+    const keltnerObj = keltner(candles, 20, 1.5);
+    const donchianObj = donchian(candles, 20);
+    const supertrendObj = supertrend(candles, 10, 3);
+    const ichimokuObj = ichimoku(candles);
+    const psarArr = parabolicSar(candles, 0.02, 0.2);
+    const stochObj = stochastic(candles, 14, 3);
+    const adxObj = adx(candles, 14);
+    const cciArr = cci(candles, 20);
+    const obvArr = obv(candles);
+    const willrArr = williamsR(candles, 14);
     const sr = detectSupportResistance(candles, 120);
     const fib = fibonacci(candles, Math.max(0, candles.length - 100), candles.length);
     const trend = autoTrendline(candles, 70);
@@ -342,7 +579,10 @@
 
     return {
       lastClose,
-      sma20, sma50, ema20, ema50, bb, rsiArr, macdObj, atrArr, sr, fib, trend, vol,
+      sma20, sma50, sma200, ema20, ema50, ema200, bb, rsiArr, macdObj, atrArr,
+      vwapArr, keltnerObj, donchianObj, supertrendObj, ichimokuObj, psarArr,
+      stochObj, adxObj, cciArr, obvArr, willrArr,
+      sr, fib, trend, vol,
       snapshot: {
         rsi: vRsi,
         macd: vMacd,
@@ -501,6 +741,17 @@
     rsi,
     macd,
     atr,
+    vwap,
+    keltner,
+    donchian,
+    supertrend,
+    ichimoku,
+    parabolicSar,
+    stochastic,
+    adx,
+    cci,
+    obv,
+    williamsR,
     fibonacci,
     detectSupportResistance,
     autoTrendline,

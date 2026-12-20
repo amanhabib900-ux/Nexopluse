@@ -107,6 +107,7 @@
       chartType: TV.store.state.chartType,
       height: 465,
       overlays: { ...overlays },
+      levels: TV.store.state.strategyLevels || null,
       onHudUpdate: (cd, a) => {
         const o = container.querySelector('#ch-o');
         if (!o) return;

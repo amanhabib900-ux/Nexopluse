@@ -1,5 +1,218 @@
 /* NexoPulse – View 2: Free AI Trading Assistant, Simple Trade Ideas & Chart Image Analyzer */
 (function (TV) {
+  // BacktestWorkspacePanel state (Web Worker + caching + auto-run)
+  let btOpen = false;
+  let activeCardId = null;
+  let btAsset = 'BTC/USDT'; // displayed as BTC (BTC/USD)
+  let btAutoRun = true;
+  let btRunning = false;
+  let btError = '';
+  let btParams = { initialCapital: 10000, feesPct: 0.1, slippagePct: 0.05, stopLossPct: 3, takeProfitPct: 9, allocationPct: 35, side: 'long' };
+  const btCache = {}; // cardId -> { key, asset, result }
+  let workerInst = null;
+  let workerSeq = 0;
+
+  function cacheKeyFor(cardId, assetSym, p) {
+    return `${cardId}__${assetSym}__${p.initialCapital}_${p.feesPct}_${p.slippagePct}_${p.stopLossPct}_${p.takeProfitPct}_${p.allocationPct}_${p.side}`;
+  }
+
+  function cardBtnState(cardId) {
+    if (btRunning && activeCardId === cardId) return 'running';
+    if (btOpen && activeCardId === cardId) return 'active';
+    if (btCache[cardId] && btCache[cardId].result) return 'cached';
+    return 'idle';
+  }
+
+  function renderBtButton(cardId, labelPrefix) {
+    const st = cardBtnState(cardId);
+    const cached = btCache[cardId];
+    const ret = cached && cached.result ? cached.result.metrics.totalReturnPct : 0;
+    const text = st === 'running' ? 'Running…'
+      : st === 'active' ? 'Active in Panel'
+      : st === 'cached' ? `Cached (${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%)`
+      : (labelPrefix || 'Backtest');
+    const cls = st === 'active' ? 'is-active' : st === 'cached' ? 'is-cached' : '';
+    return `<button type="button" class="btn btn-sm bt-btn-state ${cls}" data-bt-card="${cardId}" ${st === 'running' ? 'disabled' : ''}>${TV.icon('signal', 12)} ${text}</button>`;
+  }
+
+  function runBacktestWorker(bars, config) {
+    return new Promise((resolve, reject) => {
+      const reqId = ++workerSeq;
+      try {
+        if (!workerInst && typeof Worker !== 'undefined') {
+          workerInst = new Worker('js/backtest-worker.js');
+        }
+        if (workerInst) {
+          const onMsg = (evt) => {
+            if (!evt.data || evt.data.id !== reqId) return;
+            if (evt.data.type === 'PROGRESS') return;
+            workerInst.removeEventListener('message', onMsg);
+            if (evt.data.ok) resolve(evt.data.result);
+            else reject(new Error(evt.data.error || 'Worker error'));
+          };
+          workerInst.addEventListener('message', onMsg);
+          workerInst.postMessage({ id: reqId, bars, config });
+          return;
+        }
+      } catch (_) {}
+      // Safe fallback if Worker is unavailable (e.g., file:// context)
+      if (TV.strategy && TV.strategy.runBacktest) {
+        const ast = {
+          side: config.side || 'long',
+          timeframe: TV.store.state.timeframe || '1H',
+          entry: { logic: 'AND', conditions: [{ indicator: 'RSI', period: 14, operator: '<', compareTo: 'value', value: 45 }] },
+          exit: { conditions: [{ indicator: 'RSI', period: 14, operator: '>=', compareTo: 'value', value: 70 }], stopLossPct: config.stopLossPct, takeProfits: [{ pct: config.takeProfitPct, allocPct: 100 }] },
+          positionSizing: { mode: 'percent', allocationPct: config.allocationPct, fixedUsd: 2500, maxOpenTrades: 1 }
+        };
+        const r = TV.strategy.runBacktest(bars, ast, config);
+        let peak = config.initialCapital;
+        const drawdownCurve = r.equityCurve.map((pt) => {
+          if (pt.equity > peak) peak = pt.equity;
+          return { time: pt.time, ddPct: peak > 0 ? ((peak - pt.equity) / peak) * 100 : 0 };
+        });
+        resolve({ ...r, drawdownCurve });
+      } else {
+        reject(new Error('Backtest engine unavailable'));
+      }
+    });
+  }
+
+  function drawWsEquity(canvas, curve) {
+    if (!canvas || !curve || curve.length < 2) return;
+    const w = Math.max(240, Math.floor(canvas.parentElement.getBoundingClientRect().width));
+    const h = 142;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.height = h + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    ctx.fillStyle = isLight ? '#f8fafc' : '#0b101b';
+    ctx.fillRect(0, 0, w, h);
+    const vals = curve.flatMap((c) => [c.equity, c.buyHold]);
+    let min = Math.min(...vals), max = Math.max(...vals);
+    if (max === min) { min *= 0.99; max *= 1.01; }
+    const pad = { l: 46, r: 8, t: 16, b: 14 };
+    const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+    const xF = (i) => pad.l + (i / (curve.length - 1)) * iw;
+    const yF = (v) => pad.t + (1 - (v - min) / (max - min)) * ih;
+    ctx.strokeStyle = '#94a3b8'; ctx.setLineDash([3, 3]); ctx.lineWidth = 1.2; ctx.beginPath();
+    curve.forEach((p, i) => { if (i === 0) ctx.moveTo(xF(i), yF(p.buyHold)); else ctx.lineTo(xF(i), yF(p.buyHold)); });
+    ctx.stroke(); ctx.setLineDash([]);
+    const up = curve[curve.length - 1].equity >= curve[0].equity;
+    ctx.strokeStyle = up ? '#10b981' : '#ef4444'; ctx.lineWidth = 2; ctx.beginPath();
+    curve.forEach((p, i) => { if (i === 0) ctx.moveTo(xF(i), yF(p.equity)); else ctx.lineTo(xF(i), yF(p.equity)); });
+    ctx.stroke();
+    ctx.font = '9.5px ui-monospace, monospace';
+    ctx.fillStyle = up ? '#10b981' : '#ef4444'; ctx.fillText('● Equity', pad.l, 11);
+    ctx.fillStyle = '#94a3b8'; ctx.fillText('--- B&H', pad.l + 60, 11);
+    ctx.textAlign = 'right';
+    ctx.fillText('$' + Math.round(max), pad.l - 4, pad.t + 6);
+    ctx.fillText('$' + Math.round(min), pad.l - 4, pad.t + ih);
+  }
+
+  function drawWsDrawdown(canvas, ddCurve) {
+    if (!canvas || !ddCurve || ddCurve.length < 2) return;
+    const w = Math.max(240, Math.floor(canvas.parentElement.getBoundingClientRect().width));
+    const h = 84;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = w * dpr; canvas.height = h * dpr; canvas.style.height = h + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    ctx.fillStyle = isLight ? '#f8fafc' : '#0b101b';
+    ctx.fillRect(0, 0, w, h);
+    const maxDd = Math.max(1, ...ddCurve.map((d) => d.ddPct));
+    const pad = { l: 46, r: 8, t: 14, b: 10 };
+    const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t);
+    ddCurve.forEach((d, i) => {
+      const x = pad.l + (i / (ddCurve.length - 1)) * iw;
+      const y = pad.t + (d.ddPct / maxDd) * ih;
+      ctx.lineTo(x, y);
+    });
+    ctx.lineTo(pad.l + iw, pad.t);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(239,68,68,0.28)'; ctx.fill();
+    ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.fillStyle = '#94a3b8'; ctx.font = '9.5px ui-monospace, monospace';
+    ctx.textAlign = 'left'; ctx.fillText('Drawdown %', pad.l, 10);
+    ctx.textAlign = 'right'; ctx.fillText(`-${maxDd.toFixed(1)}%`, pad.l - 4, pad.t + ih);
+  }
+
+  function renderWorkspacePanel() {
+    if (!btOpen) return '';
+    const esc = TV.store.escapeHtml;
+    const cached = btCache[activeCardId];
+    const res = cached ? cached.result : null;
+    const displayLabel = btAsset === 'BTC/USDT' ? 'BTC (BTC/USD)' : btAsset === 'XAU/USD' ? 'Gold (XAU/USD)' : 'Silver (XAG/USD)';
+    return `
+      <div class="bt-ws-backdrop open" id="bt-ws-backdrop"></div>
+      <aside class="panel bt-ws-panel" aria-label="Backtest Workspace Panel">
+        <div class="panel-header" style="padding:10px 12px">
+          <div>
+            <h3 class="panel-title" style="font-size:14px">${TV.icon('signal', 14)} Backtest Workspace</h3>
+            <div class="panel-subtitle" style="font-size:11px">Web Worker · ${esc(displayLabel)} (${TV.store.state.timeframe})</div>
+          </div>
+          <button type="button" class="btn-icon" id="bt-ws-close" aria-label="Close backtest panel">${TV.icon('x', 15)}</button>
+        </div>
+        <div class="bt-ws-body">
+          <!-- One-Click Asset Quick-Switch Chips -->
+          <div class="row" style="gap:5px;flex-wrap:wrap">
+            ${[
+              ['BTC/USDT', 'BTC (BTC/USD)'],
+              ['XAU/USD', 'Gold (XAU/USD)'],
+              ['XAG/USD', 'Silver (XAG/USD)']
+            ].map(([sym, lbl]) => `<button type="button" class="chip ${btAsset === sym ? 'active' : ''}" data-bt-asset="${sym}" style="font-size:11px">${lbl}</button>`).join('')}
+          </div>
+
+          <div class="row-between" style="font-size:11.5px">
+            <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="bt-autorun" ${btAutoRun ? 'checked' : ''} /> Auto-run on switch</label>
+            <button type="button" class="btn btn-sm btn-bull" id="bt-run-now" ${btRunning ? 'disabled' : ''}>${btRunning ? 'Running…' : 'Run Worker'}</button>
+          </div>
+
+          <div class="grid-3" style="gap:6px">
+            <div class="field"><label style="font-size:10px">Capital ($)</label><input id="bt-p-cap" class="input mono" type="number" value="${btParams.initialCapital}" style="padding:4px 6px;font-size:11.5px" /></div>
+            <div class="field"><label style="font-size:10px">SL (%)</label><input id="bt-p-sl" class="input mono" type="number" step="0.1" value="${btParams.stopLossPct}" style="padding:4px 6px;font-size:11.5px" /></div>
+            <div class="field"><label style="font-size:10px">TP (%)</label><input id="bt-p-tp" class="input mono" type="number" step="0.1" value="${btParams.takeProfitPct}" style="padding:4px 6px;font-size:11.5px" /></div>
+            <div class="field"><label style="font-size:10px">Fees (%)</label><input id="bt-p-fee" class="input mono" type="number" step="0.01" value="${btParams.feesPct}" style="padding:4px 6px;font-size:11.5px" /></div>
+            <div class="field"><label style="font-size:10px">Slip (%)</label><input id="bt-p-slip" class="input mono" type="number" step="0.01" value="${btParams.slippagePct}" style="padding:4px 6px;font-size:11.5px" /></div>
+            <div class="field"><label style="font-size:10px">Alloc (%)</label><input id="bt-p-alloc" class="input mono" type="number" min="5" max="100" value="${btParams.allocationPct}" style="padding:4px 6px;font-size:11.5px" /></div>
+          </div>
+
+          ${btError ? `<div class="banner banner-bear" style="font-size:11px">${esc(btError)}</div>` : ''}
+
+          ${!res ? `
+            <div class="empty-state" style="padding:18px;font-size:12px">${btRunning ? 'Running backtest inside client-side Web Worker…' : 'Click <strong>Run Worker</strong> to validate this strategy.'}</div>
+          ` : `
+            <div class="grid-2" style="gap:6px">
+              <div class="stat-card" style="padding:8px"><div class="stat-label" style="font-size:10px">Total Return</div><div class="stat-value ${res.metrics.totalReturnPct >= 0 ? 'text-bull' : 'text-bear'}" style="font-size:16px">${res.metrics.totalReturnPct >= 0 ? '+' : ''}${res.metrics.totalReturnPct.toFixed(2)}%</div><div class="stat-meta" style="font-size:10px">B&amp;H: ${res.metrics.buyHoldReturnPct.toFixed(2)}%</div></div>
+              <div class="stat-card" style="padding:8px"><div class="stat-label" style="font-size:10px">Win Rate</div><div class="stat-value" style="font-size:16px">${res.metrics.winRatePct.toFixed(1)}%</div><div class="stat-meta" style="font-size:10px">${res.metrics.totalTrades} trades</div></div>
+              <div class="stat-card" style="padding:8px"><div class="stat-label" style="font-size:10px">Max Drawdown</div><div class="stat-value text-bear" style="font-size:16px">−${res.metrics.maxDrawdownPct.toFixed(2)}%</div><div class="stat-meta" style="font-size:10px">Peak-to-trough</div></div>
+              <div class="stat-card" style="padding:8px"><div class="stat-label" style="font-size:10px">Sharpe / PF</div><div class="stat-value" style="font-size:16px">${res.metrics.sharpeRatio.toFixed(2)} / ${res.metrics.profitFactor.toFixed(2)}</div><div class="stat-meta" style="font-size:10px">Net: ${TV.data.formatCurrency(res.metrics.netProfitUsd)}</div></div>
+            </div>
+
+            <div class="chart-stage" style="padding:3px"><canvas id="bt-ws-eq"></canvas></div>
+            <div class="chart-stage" style="padding:3px"><canvas id="bt-ws-dd"></canvas></div>
+
+            <div class="table-wrap" style="max-height:140px;overflow-y:auto">
+              <table class="data-table" style="font-size:10.5px">
+                <thead><tr><th>ID</th><th>Side</th><th class="text-right">P&amp;L</th><th>Exit</th></tr></thead>
+                <tbody>
+                  ${res.trades.length ? res.trades.slice(-15).reverse().map((t) => `
+                    <tr><td class="mono">${t.id}</td><td>${t.side}</td><td class="text-right mono ${t.pnl >= 0 ? 'text-bull' : 'text-bear'}">${TV.data.formatCurrency(t.pnl)}</td><td>${t.exitReason}</td></tr>
+                  `).join('') : '<tr><td colspan="4" class="text-muted" style="text-align:center">No trades triggered</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+
+            <button type="button" class="btn btn-primary" id="bt-send-chat" style="width:100%">${TV.icon('send', 13)} Send Results to Chat (Refine)</button>
+          `}
+        </div>
+      </aside>
+    `;
+  }
+
   function seedWelcome() {
     if (!TV.store.state.aiMessages.length) {
       const sym = TV.store.state.selectedSymbol;
@@ -117,6 +330,7 @@
             <div class="row" style="gap:7px">
               <button type="button" class="btn btn-sm" id="idea-open-chart">${TV.icon('candles', 12)} View Chart</button>
               <button type="button" class="btn btn-sm" id="idea-send-calc" data-calc="${calcPayload}">${TV.icon('calc', 12)} Size Risk</button>
+              ${renderBtButton('top_idea', 'Backtest')}
               <button type="button" class="btn btn-sm btn-primary" id="idea-open-trade">${TV.icon('shield', 12)} Review Manually</button>
             </div>
           </div>
@@ -135,6 +349,7 @@
     const s = ta.snapshot;
 
     container.innerHTML = `
+      <div class="ai-split-wrap ${btOpen ? 'bt-open' : ''}">
       <div class="stack">
         <!-- Free Simple Trade Idea Card -->
         ${renderSimpleIdeaCard(idea)}
@@ -220,6 +435,8 @@
           <span><strong>No Auto-Trading & Educational Only:</strong> AI analysis and simple trade ideas are 100% free and informational. NexoPulse <strong>never opens or closes any trade automatically</strong> and never guarantees profits. Local photo scans use client-side pixel heuristics; connect a Vision AI backend for deep pattern/text reading.</span>
         </div>
       </div>
+      ${renderWorkspacePanel()}
+      </div>
     `;
 
     renderMessages(container);
@@ -260,6 +477,77 @@
     // Fetch real crypto candles if applicable so the trade idea uses live exchange data
     if (TV.live && TV.live.isLiveSymbol(sym)) {
       TV.live.loadCandles(sym, tf);
+    }
+
+    // Wire StrategyCard Backtest buttons & BacktestWorkspacePanel
+    async function triggerCardBacktest(cardId, forceRun) {
+      activeCardId = cardId;
+      btOpen = true;
+      btError = '';
+      const key = cacheKeyFor(cardId, btAsset, btParams);
+      if (!forceRun && btCache[cardId] && btCache[cardId].key === key && btCache[cardId].result) {
+        render(container);
+        return;
+      }
+      btRunning = true;
+      render(container);
+      try {
+        const bars = TV.data.getCandles(btAsset, TV.store.state.timeframe || '1H') || [];
+        const result = await runBacktestWorker(bars, { ...btParams });
+        btCache[cardId] = { key, asset: btAsset, result };
+      } catch (err) {
+        btError = err.message || 'Backtest failed';
+      } finally {
+        btRunning = false;
+        render(container);
+      }
+    }
+
+    container.querySelectorAll('[data-bt-card]').forEach((btn) => {
+      btn.onclick = () => triggerCardBacktest(btn.dataset.btCard, false);
+    });
+
+    if (btOpen) {
+      const c = btCache[activeCardId];
+      if (c && c.result) {
+        drawWsEquity(container.querySelector('#bt-ws-eq'), c.result.equityCurve);
+        drawWsDrawdown(container.querySelector('#bt-ws-dd'), c.result.drawdownCurve);
+      }
+      const closeWs = () => { btOpen = false; render(container); };
+      const closeBtn = container.querySelector('#bt-ws-close');
+      const backdrop = container.querySelector('#bt-ws-backdrop');
+      if (closeBtn) closeBtn.onclick = closeWs;
+      if (backdrop) backdrop.onclick = closeWs;
+      const autoCb = container.querySelector('#bt-autorun');
+      if (autoCb) autoCb.onchange = () => { btAutoRun = autoCb.checked; };
+      const syncParams = () => {
+        btParams.initialCapital = Number(container.querySelector('#bt-p-cap')?.value) || 10000;
+        btParams.stopLossPct = Number(container.querySelector('#bt-p-sl')?.value) || 3;
+        btParams.takeProfitPct = Number(container.querySelector('#bt-p-tp')?.value) || 9;
+        btParams.feesPct = Number(container.querySelector('#bt-p-fee')?.value) || 0.1;
+        btParams.slippagePct = Number(container.querySelector('#bt-p-slip')?.value) || 0.05;
+        btParams.allocationPct = Number(container.querySelector('#bt-p-alloc')?.value) || 35;
+      };
+      const runNow = container.querySelector('#bt-run-now');
+      if (runNow) runNow.onclick = () => { syncParams(); triggerCardBacktest(activeCardId || 'top_idea', true); };
+      container.querySelectorAll('[data-bt-asset]').forEach((b) => {
+        b.onclick = () => {
+          syncParams();
+          btAsset = b.dataset.btAsset;
+          if (btAutoRun) triggerCardBacktest(activeCardId || 'top_idea', false);
+          else render(container);
+        };
+      });
+      const sendChat = container.querySelector('#bt-send-chat');
+      if (sendChat && c && c.result) {
+        sendChat.onclick = () => {
+          const m = c.result.metrics;
+          const summary = `Refine my ${btAsset} strategy based on this backtest: Return ${m.totalReturnPct.toFixed(2)}% (vs B&H ${m.buyHoldReturnPct.toFixed(2)}%), Win Rate ${m.winRatePct.toFixed(1)}%, Max DD -${m.maxDrawdownPct.toFixed(2)}%, Sharpe ${m.sharpeRatio.toFixed(2)}, Profit Factor ${m.profitFactor.toFixed(2)}, ${m.totalTrades} trades (SL ${btParams.stopLossPct}%, TP ${btParams.takeProfitPct}%). How can I improve risk-adjusted return?`;
+          sendUserQuery(container, summary);
+          TV.store.toast('Backtest results sent to AI Chat!', 'bull');
+          if (window.innerWidth < 1024) { btOpen = false; render(container); }
+        };
+      }
     }
 
     // Simple Trade Idea buttons (all safe, NONE execute trades automatically!)
@@ -406,18 +694,32 @@
     const el = container.querySelector('#ai-messages');
     if (!el) return;
     const esc = TV.store.escapeHtml;
-    el.innerHTML = TV.store.state.aiMessages.map((m) => {
+    el.innerHTML = TV.store.state.aiMessages.map((m, idx) => {
       if (m.role === 'user') {
         return `<div class="msg msg-user"><div>${esc(m.text)}</div>${m.img ? `<img src="${m.img}" class="msg-img-thumb" alt="Uploaded trading chart" />` : ''}</div>`;
       }
+      const cid = 'msg_' + idx;
       return `
         <div class="msg msg-ai">
-          ${m.title ? `<h4 style="color:var(--text-primary);font-size:13.5px;margin-bottom:6px">${esc(m.title)}</h4>` : ''}
+          ${m.title ? `<div class="row-between" style="margin-bottom:6px;gap:8px;flex-wrap:wrap"><h4 style="color:var(--text-primary);font-size:13.5px;margin:0">${esc(m.title)}</h4>${renderBtButton(cid, 'Backtest')}</div>` : ''}
           ${m.html}
           ${m.disclaimer ? `<div style="margin-top:8px;padding-top:7px;border-top:1px solid var(--border-subtle);font-size:11px;color:var(--text-muted)">${TV.icon('shield', 11)} ${esc(m.disclaimer)}</div>` : ''}
         </div>
       `;
     }).join('');
+    el.querySelectorAll('[data-bt-card]').forEach((btn) => {
+      btn.onclick = () => {
+        const trigger = container.querySelector('#idea-open-chart');
+        if (btCache[btn.dataset.btCard]) { activeCardId = btn.dataset.btCard; btOpen = true; render(container); return; }
+        activeCardId = btn.dataset.btCard;
+        btOpen = true;
+        render(container);
+        setTimeout(() => {
+          const runBtn = container.querySelector('#bt-run-now');
+          if (runBtn && btAutoRun) runBtn.click();
+        }, 40);
+      };
+    });
     el.scrollTop = el.scrollHeight;
   }
 

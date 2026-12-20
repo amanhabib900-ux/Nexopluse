@@ -4,6 +4,7 @@
     { group: 'Markets & AI' },
     { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', title: 'Market Dashboard', sub: 'Live markets, interactive charts & watchlists' },
     { id: 'charts', label: 'Charts', icon: 'candles', badge: 'LIVE', title: 'Live Crypto Charts', sub: 'Search any cryptocurrency and load its dedicated live chart instantly' },
+    { id: 'strategy', label: 'Strategy Builder', icon: 'sparkle', badge: 'NEW', title: 'Natural-Language Strategy Builder', sub: 'Plain-English rules, interactive visual node graph & one-click backtest' },
     { id: 'markets', label: 'Markets Hub', icon: 'globe', badge: 'NEW', title: 'Markets Hub — Gold, BTC & Silver', sub: 'Universal selector, dedicated metals/BTC cards, starred favorites & daily live data' },
     { id: 'assistant', label: 'AI Assistant', icon: 'bot', badge: 'AI', title: 'AI Trading Assistant', sub: 'Scenario analysis, Q&A & chart image scanner' },
     { id: 'technical', label: 'Technical Analysis', icon: 'candles', title: 'Technical Analysis Workstation', sub: 'RSI, MACD, MA, Bollinger, Fib, S/R, Trendlines & Volume' },

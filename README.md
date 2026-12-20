@@ -22,3 +22,29 @@ A modern, zero-dependency, AI-powered trading support web application built with
   Then open `http://localhost:4173`.
 
 > **Disclaimer:** NexoPulse uses a simulated local market feed and client-side educational heuristics. It does not execute trades, provide personalized financial advice, or guarantee profits.
+
+## Liquidity Monitor, Security & Verification
+
+### Security Model
+- **Server-side keys only:** Private exchange and metals API keys (`METALS_API_KEY`, `METALS_API_BASE_URL`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ADMIN_VERIFY_SECRET`, `STRIPE_WEBHOOK_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `PAYMENT_WEBHOOK_SECRET`) live strictly inside Supabase Edge Function secrets — never in browser JS.
+- **Runtime payload sanitization:** Every incoming WebSocket/REST depth frame passes through `sanitizeOrderBookPayload()` (`src/lib/liquidityMath.ts`) and `sanitizeBook()` (`js/views/liquidity.js`), dropping `NaN`/non-positive values, coalescing duplicate price levels, sorting bids DESC / asks ASC, and flagging `empty`, `locked` (`bid === ask`), and `crossed` (`ask < bid`) books.
+
+### Feed Configuration
+- **Crypto (`BTC/USDT`, `ETH/USDT`, `SOL/USDT`, etc.) & Gold proxy (`XAU/USD` via `PAXGUSDT`):** Public Binance REST/WebSocket `@depth20@1000ms` (no key required).
+- **Metals Proxy (`supabase/functions/metals-orderbook-proxy/index.ts`):** Deploy with `supabase functions deploy metals-orderbook-proxy` and set `METALS_API_KEY` + `METALS_API_BASE_URL` for authenticated metals feeds.
+- **Offline Replay Mode:** Toggle **Use Offline Replay** in `/#liquidity` or use `ReplayMockAdapter` with `src/fixtures/orderBookReplay.json`.
+
+### Supabase SQL Migrations
+Run in order in Supabase SQL Editor:
+1. `supabase/schema.sql`
+2. `supabase/migrations/002_financial_ledger.sql`
+3. `supabase/migrations/003_pro_subscriptions.sql`
+4. `supabase/migrations/004_auth_profiles_trigger.sql`
+5. `supabase/migrations/005_strategy_builder.sql`
+6. `supabase/migrations/006_liquidity_monitor.sql`
+
+### Running Unit Tests
+In a Node/Vitest environment containing this repo:
+```bash
+npx vitest run src/lib/liquidityMath.test.ts strategy-builder/backtestEngine.test.ts
+```

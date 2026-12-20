@@ -62,12 +62,19 @@
     source: 'connecting', // 'binance-ws' | 'binance-rest' | 'coinbase' | 'coingecko' | 'fallback' | 'connecting'
     lastUpdate: null,
     error: null,
-    wsOpen: false
+    wsOpen: false,
+    stale: false,
+    activeKlineStream: null,
+    reconnectCount: 0
   };
 
   let ws = null;
   let restPollTimer = null;
   let reconnectTimer = null;
+  let reconnectAttempt = 0;
+  let activeKlineKey = null; // e.g. 'btcusdt@kline_1h'
+  let activeKlineTarget = null; // { symbol, timeframe }
+  let wsMsgSeq = 1;
   let dirty = false;
   let listeners = [];
   const CACHE_KEY = 'np_kline_cache_v1';
@@ -407,26 +414,125 @@
     return Boolean(realCandlesLoaded[symbol + '__' + (tf || '1H')]);
   }
 
-  // Real-Time Binance WebSocket Stream (sub-second ticks)
+  function binanceStreamName(symbol, tf) {
+    if (!symbol) return null;
+    const bin = symbol === GOLD_PROXY.symbol ? GOLD_PROXY.binance : (CRYPTO_MAP[symbol] && CRYPTO_MAP[symbol].binance);
+    if (!bin) return null;
+    const interval = BINANCE_INTERVAL[tf || '1H'] || '1h';
+    return bin.toLowerCase() + '@kline_' + interval;
+  }
+
+  function applyLiveKline(symbol, timeframe, k) {
+    if (!symbol || !k) return;
+    const price = Number(k.c);
+    if (!isFinite(price) || price <= 0) return;
+    const key = symbol + '__' + timeframe;
+    const list = TV.data.market.candles[key];
+    const barTime = Number(k.t);
+    const bar = {
+      time: timeframe === '10m' ? Math.floor(barTime / TF_MS['10m']) * TF_MS['10m'] : barTime,
+      open: Number(k.o),
+      high: Number(k.h),
+      low: Number(k.l),
+      close: price,
+      volume: Math.round(Number(k.q) || Number(k.v) || 0)
+    };
+    if (Array.isArray(list) && list.length) {
+      const last = list[list.length - 1];
+      if (bar.time === last.time) {
+        if (timeframe === '10m') {
+          last.high = Math.max(last.high, bar.high);
+          last.low = Math.min(last.low, bar.low);
+          last.close = bar.close;
+          last.volume = Math.max(last.volume, bar.volume);
+        } else {
+          list[list.length - 1] = bar;
+        }
+      } else if (bar.time > last.time) {
+        list.push(bar);
+        if (list.length > 260) list.shift();
+        if (k.x) persistCandleSeries(key, list, symbol === GOLD_PROXY.symbol ? GOLD_PROXY.label + ' WS' : 'Binance WS');
+      }
+    }
+    const asset = TV.data.getAsset(symbol);
+    if (asset) {
+      const old = asset.price;
+      asset.price = Number(price.toFixed(asset.decimals));
+      asset.lastDir = asset.price > old ? 1 : asset.price < old ? -1 : asset.lastDir;
+      asset.isLive = true;
+      asset.dataSource = symbol === GOLD_PROXY.symbol ? GOLD_PROXY.label + ' WS' : 'Binance WS';
+    }
+    status.connected = true;
+    status.stale = false;
+    status.lastUpdate = Date.now();
+    dirty = true;
+  }
+
+  function setActiveStream(symbol, tf) {
+    const nextTf = tf || TV.store.state.timeframe || '1H';
+    activeKlineTarget = { symbol, timeframe: nextTf };
+    const nextStream = binanceStreamName(symbol, nextTf);
+    if (nextStream === activeKlineKey) return;
+    const prev = activeKlineKey;
+    activeKlineKey = nextStream;
+    status.activeKlineStream = nextStream;
+    if (ws && ws.readyState === 1) {
+      try {
+        if (prev) ws.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: [prev], id: wsMsgSeq++ }));
+        if (nextStream) ws.send(JSON.stringify({ method: 'SUBSCRIBE', params: [nextStream], id: wsMsgSeq++ }));
+      } catch (_) {}
+    }
+  }
+
+  function getPipelineStats() {
+    const cachedSeries = Object.keys(cacheMeta).length;
+    const lastAgo = status.lastUpdate ? Math.max(0, Date.now() - status.lastUpdate) : null;
+    const stale = Boolean(lastAgo !== null && lastAgo > 20000);
+    status.stale = stale;
+    return {
+      wsOpen: status.wsOpen,
+      connected: status.connected,
+      source: status.source,
+      stale,
+      lastMsgAgoMs: lastAgo,
+      activeKlineStream: activeKlineKey,
+      tickerStreamCount: Object.keys(CRYPTO_MAP).length + 1,
+      cachedSeries,
+      reconnectCount: status.reconnectCount
+    };
+  }
+
+  // Real-Time Multiplexed Binance WebSocket Stream (all @miniTicker + active @kline_<tf> on 1 socket)
   function connectWebSocket() {
     if (typeof WebSocket === 'undefined') return;
     if (ws) {
       try { ws.close(); } catch (_) {}
       ws = null;
     }
-    const streams = [...Object.values(CRYPTO_MAP).map((m) => m.binance.toLowerCase() + '@miniTicker'), GOLD_PROXY.binance.toLowerCase() + '@miniTicker'].join('/');
+    const tickerStreams = [
+      ...Object.values(CRYPTO_MAP).map((m) => m.binance.toLowerCase() + '@miniTicker'),
+      GOLD_PROXY.binance.toLowerCase() + '@miniTicker'
+    ];
+    const initSym = (activeKlineTarget && activeKlineTarget.symbol) || TV.store.state.selectedSymbol || 'BTC/USDT';
+    const initTf = (activeKlineTarget && activeKlineTarget.timeframe) || TV.store.state.timeframe || '1H';
+    activeKlineKey = binanceStreamName(initSym, initTf);
+    activeKlineTarget = { symbol: initSym, timeframe: initTf };
+    status.activeKlineStream = activeKlineKey;
+    const allStreams = activeKlineKey ? [...tickerStreams, activeKlineKey] : tickerStreams;
     const rev = { [GOLD_PROXY.binance]: GOLD_PROXY.symbol };
     Object.keys(CRYPTO_MAP).forEach((s) => { rev[CRYPTO_MAP[s].binance] = s; });
 
     try {
-      ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + streams);
+      ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + allStreams.join('/'));
     } catch (_) {
       return;
     }
 
     ws.onopen = () => {
+      reconnectAttempt = 0;
       status.wsOpen = true;
       status.connected = true;
+      status.stale = false;
       status.source = 'binance-ws';
       status.error = null;
       emit('status', { ...status });
@@ -437,9 +543,16 @@
       try {
         const msg = JSON.parse(evt.data);
         const d = msg && msg.data;
-        if (!d || !d.s) return;
+        if (!d) return;
+        if (d.e === 'kline' && d.k) {
+          const sym = rev[d.s];
+          if (sym && activeKlineTarget) applyLiveKline(sym, activeKlineTarget.timeframe, d.k);
+          return;
+        }
+        if (!d.s) return;
         const sym = rev[d.s];
         if (!sym) return;
+        status.stale = false;
         applyLivePrice(
           sym,
           Number(d.c), // close / last price
@@ -463,9 +576,12 @@
         emit('status', { ...status });
       }
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+      status.reconnectCount++;
+      const delayMs = Math.min(30000, Math.round(2000 * Math.pow(2, reconnectAttempt - 1) + Math.random() * 600));
       reconnectTimer = setTimeout(() => {
         if (TV.store.state.liveRunning) connectWebSocket();
-      }, 12000);
+      }, delayMs);
     };
   }
 
@@ -559,6 +675,8 @@
     whenInitialReady,
     refreshTickers,
     connectWebSocket,
+    setActiveStream,
+    getPipelineStats,
     start,
     onUpdate,
     sourceLabel

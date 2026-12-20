@@ -4,9 +4,10 @@
     const isLight = document.documentElement.getAttribute('data-theme') === 'light';
     return isLight ? {
       bg: '#ffffff',
+      axisBg: '#f8fafc',
       grid: 'rgba(15, 23, 42, 0.06)',
-      axisText: '#64748b',
-      border: 'rgba(15, 23, 42, 0.12)',
+      axisText: '#334155',
+      border: 'rgba(15, 23, 42, 0.14)',
       cross: 'rgba(15, 23, 42, 0.35)',
       crossBg: '#1e293b',
       crossText: '#ffffff',
@@ -33,9 +34,10 @@
       drawLine: '#0891b2'
     } : {
       bg: '#0b0f19',
+      axisBg: '#0e1424',
       grid: 'rgba(148, 163, 184, 0.07)',
-      axisText: '#7c8ba1',
-      border: 'rgba(148, 163, 184, 0.16)',
+      axisText: '#94a3b8',
+      border: 'rgba(148, 163, 184, 0.20)',
       cross: 'rgba(148, 163, 184, 0.45)',
       crossBg: '#334155',
       crossText: '#f8fafc',
@@ -81,15 +83,30 @@
   const INDICATOR_DEFS = [
     { key: 'ema20', label: 'EMA (20)', color: '#06b6d4', group: 'Trend / Overlays' },
     { key: 'ema50', label: 'EMA (50)', color: '#a78bfa', group: 'Trend / Overlays' },
+    { key: 'ema200', label: 'EMA (200)', color: '#f97316', group: 'Trend / Overlays' },
     { key: 'sma20', label: 'SMA (20)', color: '#f59e0b', group: 'Trend / Overlays' },
     { key: 'sma50', label: 'SMA (50)', color: '#ec4899', group: 'Trend / Overlays' },
-    { key: 'bb', label: 'Bollinger Bands', color: '#60a5fa', group: 'Trend / Overlays' },
+    { key: 'sma200', label: 'SMA (200)', color: '#e11d48', group: 'Trend / Overlays' },
+    { key: 'vwap', label: 'VWAP', color: '#14b8a6', group: 'Trend / Overlays' },
+    { key: 'bb', label: 'Bollinger Bands (20,2)', color: '#60a5fa', group: 'Trend / Overlays' },
+    { key: 'keltner', label: 'Keltner Channels (20,1.5)', color: '#38bdf8', group: 'Trend / Overlays' },
+    { key: 'donchian', label: 'Donchian Channels (20)', color: '#84cc16', group: 'Trend / Overlays' },
+    { key: 'supertrend', label: 'Supertrend (10,3)', color: '#22c55e', group: 'Trend / Overlays' },
+    { key: 'ichimoku', label: 'Ichimoku Cloud (9,26,52)', color: '#0ea5e9', group: 'Trend / Overlays' },
+    { key: 'psar', label: 'Parabolic SAR', color: '#f43f5e', group: 'Trend / Overlays' },
     { key: 'sr', label: 'Support / Resistance', color: '#10b981', group: 'Levels' },
     { key: 'fib', label: 'Fibonacci Retrace', color: '#eab308', group: 'Levels' },
     { key: 'volume', label: 'Volume Bars', color: '#64748b', group: 'Sub-Panels' },
     { key: 'rsi', label: 'RSI (14)', color: '#c084fc', group: 'Sub-Panels' },
-    { key: 'macd', label: 'MACD (12,26,9)', color: '#38bdf8', group: 'Sub-Panels' }
+    { key: 'macd', label: 'MACD (12,26,9)', color: '#38bdf8', group: 'Sub-Panels' },
+    { key: 'stoch', label: 'Stochastic (14,3)', color: '#fb7185', group: 'Sub-Panels' },
+    { key: 'atr', label: 'ATR (14)', color: '#fbbf24', group: 'Sub-Panels' },
+    { key: 'adx', label: 'ADX (14)', color: '#2dd4bf', group: 'Sub-Panels' },
+    { key: 'cci', label: 'CCI (20)', color: '#a3e635', group: 'Sub-Panels' },
+    { key: 'obv', label: 'OBV (On-Balance Vol)', color: '#818cf8', group: 'Sub-Panels' },
+    { key: 'willr', label: 'Williams %R (14)', color: '#f472b6', group: 'Sub-Panels' }
   ];
+  const SUBPANEL_KEYS = ['rsi', 'macd', 'stoch', 'atr', 'adx', 'cci', 'obv', 'willr'];
 
   function loadSavedOverlays() {
     try {
@@ -114,14 +131,28 @@
         volume: true,
         sma20: false,
         sma50: false,
+        sma200: false,
         ema20: false,
         ema50: false,
+        ema200: false,
+        vwap: false,
         bb: false,
+        keltner: false,
+        donchian: false,
+        supertrend: false,
+        ichimoku: false,
+        psar: false,
         fib: false,
         sr: false,
         trendline: false,
         rsi: false,
         macd: false,
+        stoch: false,
+        atr: false,
+        adx: false,
+        cci: false,
+        obv: false,
+        willr: false,
         ...(opts.overlays || {}),
         ...savedOv
       },
@@ -152,6 +183,59 @@
       onDrawComplete: opts.onDrawComplete || null
     };
 
+    // 60fps rAF render coalescing & inertia pan physics
+    let rafId = null;
+    let inertiaRafId = null;
+    let panVel = 0; // candles per 16ms frame
+    let lastPanX = 0;
+    let lastPanTs = 0;
+    let pinchDist = null;
+    let pinchAnchorX = null;
+
+    function stopInertia() {
+      if (inertiaRafId !== null) {
+        cancelAnimationFrame(inertiaRafId);
+        inertiaRafId = null;
+      }
+      panVel = 0;
+    }
+
+    function scheduleDraw() {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        draw();
+      });
+    }
+
+    function startInertia() {
+      stopInertiaIfDone();
+      if (Math.abs(panVel) < 0.04) { panVel = 0; return; }
+      let prevTs = performance.now();
+      const step = (ts) => {
+        const dt = Math.min(48, Math.max(4, ts - prevTs)) / 16.667;
+        prevTs = ts;
+        const candles = TV.data.getCandles(state.symbol, state.timeframe);
+        const maxOff = Math.max(0, candles.length - Math.max(24, Math.min(candles.length, state.visibleCount)));
+        state.rightOffset += panVel * dt;
+        if (state.rightOffset <= 0) { state.rightOffset = 0; panVel = 0; }
+        else if (state.rightOffset >= maxOff) { state.rightOffset = maxOff; panVel = 0; }
+        else { panVel *= Math.pow(0.91, dt); }
+        draw();
+        if (Math.abs(panVel) >= 0.03) {
+          inertiaRafId = requestAnimationFrame(step);
+        } else {
+          inertiaRafId = null;
+          panVel = 0;
+        }
+      };
+      inertiaRafId = requestAnimationFrame(step);
+    }
+
+    function stopInertiaIfDone() {
+      if (inertiaRafId !== null) { cancelAnimationFrame(inertiaRafId); inertiaRafId = null; }
+    }
+
     function getTrendKey() {
       return state.symbol + '__' + state.timeframe;
     }
@@ -160,28 +244,77 @@
       return TV.store.state.customTrendlines[getTrendKey()] || [];
     }
 
+    // Step-based nice tick scaling (1 / 2 / 5 × 10^n) with asset-aware decimal precision
+    function computeNiceTicks(pMin, pMax, targetCount, assetDecimals) {
+      const span = Math.max(1e-9, pMax - pMin);
+      const count = Math.max(3, targetCount || 6);
+      const rawStep = span / count;
+      const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+      const norm = rawStep / mag;
+      const factor = norm <= 1.25 ? 1 : norm <= 2.5 ? 2 : norm <= 6 ? 5 : 10;
+      const step = factor * mag;
+      const stepDec = step < 1 ? Math.min(8, Math.ceil(-Math.log10(step) + 1e-9)) : 0;
+      const decimals = Math.max(assetDecimals || 2, stepDec);
+      const first = Math.ceil(pMin / step) * step;
+      const ticks = [];
+      for (let v = first; v <= pMax + step * 1e-6; v += step) {
+        ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+        if (ticks.length > 16) break;
+      }
+      return { ticks, step, decimals };
+    }
+
+    function drawAxisBadge(ctx, axisX, padR, y, text, bgColor, textColor, topBound, botBound) {
+      const bh = 18;
+      const cy = Math.max(topBound + bh / 2, Math.min(botBound - bh / 2, y));
+      const bx = axisX + 3;
+      const bw = Math.max(44, padR - 6);
+      const r = 3;
+      ctx.save();
+      ctx.fillStyle = bgColor;
+      ctx.beginPath();
+      ctx.moveTo(bx - 3, cy);
+      ctx.lineTo(bx + r, cy - 3);
+      ctx.lineTo(bx + r, cy - bh / 2 + r);
+      ctx.quadraticCurveTo(bx + r, cy - bh / 2, bx + r + r, cy - bh / 2);
+      ctx.lineTo(bx + bw - r, cy - bh / 2);
+      ctx.quadraticCurveTo(bx + bw, cy - bh / 2, bx + bw, cy - bh / 2 + r);
+      ctx.lineTo(bx + bw, cy + bh / 2 - r);
+      ctx.quadraticCurveTo(bx + bw, cy + bh / 2, bx + bw - r, cy + bh / 2);
+      ctx.lineTo(bx + r + r, cy + bh / 2);
+      ctx.quadraticCurveTo(bx + r, cy + bh / 2, bx + r, cy + bh / 2 - r);
+      ctx.lineTo(bx + r, cy + 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = textColor || '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 10px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+      ctx.fillText(text, bx + 6, cy + 3.5, bw - 9);
+      ctx.restore();
+      return cy;
+    }
+
     function layoutMetrics(w, h) {
       const padL = opts.showDrawToolbar !== false ? 46 : 10;
-      const padR = 84;
+      const padR = 96;
       const padT = 16;
       const padB = 26;
       const innerW = Math.max(100, w - padL - padR);
       const availH = Math.max(140, h - padT - padB);
-      const showRsi = state.overlays.rsi;
-      const showMacd = state.overlays.macd;
-      const oscCount = (showRsi ? 1 : 0) + (showMacd ? 1 : 0);
-      const oscH = oscCount === 0 ? 0 : oscCount === 1 ? Math.min(100, availH * 0.24) : Math.min(86, availH * 0.2);
+      const activeSubs = SUBPANEL_KEYS.filter((k) => Boolean(state.overlays[k]));
+      const oscCount = activeSubs.length;
+      const oscH = oscCount === 0 ? 0 : Math.max(70, Math.min(92, (availH - 220) / oscCount - 8));
       const gap = oscCount > 0 ? 10 : 0;
       const priceTotalH = availH - oscCount * (oscH + gap);
       const volH = state.overlays.volume ? priceTotalH * 0.21 : 0;
-      const mainH = priceTotalH - volH;
-      return { padL, padR, padT, padB, innerW, availH, mainH, volH, priceTotalH, oscH, gap, showRsi, showMacd };
+      const mainH = Math.max(120, priceTotalH - volH);
+      return { padL, padR, padT, padB, innerW, availH, mainH, volH, priceTotalH, oscH, gap, activeSubs };
     }
 
     function draw() {
       const rect = canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : { width: 800 };
       const w = Math.max(280, Math.floor(rect.width));
-      const extraH = (state.overlays.rsi ? 96 : 0) + (state.overlays.macd ? 96 : 0);
+      const extraH = SUBPANEL_KEYS.filter((k) => Boolean(state.overlays[k])).length * 92;
       const h = state.height + extraH;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -199,8 +332,8 @@
       const ta = TV.ta.analyze(candles);
       const total = candles.length;
       const count = Math.max(24, Math.min(total, state.visibleCount));
-      state.rightOffset = Math.max(0, Math.min(total - count, state.rightOffset));
-      const end = total - state.rightOffset;
+      state.rightOffset = Math.max(0, Math.min(Math.max(0, total - count), state.rightOffset));
+      const end = total - Math.round(state.rightOffset);
       const start = Math.max(0, end - count);
       const vis = candles.slice(start, end);
       const m = layoutMetrics(w, h);
@@ -219,6 +352,14 @@
         if (state.overlays.bb && ta.bb.upper[i] !== null) {
           autoMax = Math.max(autoMax, ta.bb.upper[i]);
           autoMin = Math.min(autoMin, ta.bb.lower[i]);
+        }
+        if (state.overlays.keltner && ta.keltnerObj && ta.keltnerObj.upper[i] !== null) {
+          autoMax = Math.max(autoMax, ta.keltnerObj.upper[i]);
+          autoMin = Math.min(autoMin, ta.keltnerObj.lower[i]);
+        }
+        if (state.overlays.donchian && ta.donchianObj && ta.donchianObj.upper[i] !== null) {
+          autoMax = Math.max(autoMax, ta.donchianObj.upper[i]);
+          autoMin = Math.min(autoMin, ta.donchianObj.lower[i]);
         }
       }
       if (state.levels) {
@@ -256,26 +397,41 @@
       // Store mapping for mouse events
       state._map = { start, end, count, totalSlots, rightMarginSlots, m, pMin, pMax, candles, ta, xFor, yFor, idxForX, priceForY, w, h };
 
-      // Grid & Right Price Axis (interactive vertical scale strip)
-      const onAxisHover = state.hoverX !== null && state.hoverX >= w - m.padR && state.hoverY !== null && state.hoverY >= m.padT && state.hoverY <= m.padT + m.mainH;
-      if (onAxisHover || state.isScalingPrice) {
-        ctx.fillStyle = state.isScalingPrice ? 'rgba(59,130,246,0.14)' : 'rgba(148,163,184,0.08)';
-        ctx.fillRect(w - m.padR, m.padT, m.padR, m.mainH);
-      }
+      // Grid & Right Price Axis (interactive 1/2/5×10^n step-scaled strip with clear separation)
+      const axisX = w - m.padR;
+      const onAxisHover = state.hoverX !== null && state.hoverX >= axisX && state.hoverY !== null && state.hoverY >= m.padT && state.hoverY <= m.padT + m.mainH;
+      // Distinct right-hand price axis backdrop
+      ctx.fillStyle = state.isScalingPrice
+        ? 'rgba(59,130,246,0.16)'
+        : onAxisHover
+          ? 'rgba(148,163,184,0.12)'
+          : c.axisBg;
+      ctx.fillRect(axisX, m.padT, m.padR, h - m.padT - m.padB);
+
+      const targetTicks = Math.max(4, Math.min(8, Math.floor(m.mainH / 46)));
+      const { ticks: priceTicks, decimals: tickDec } = computeNiceTicks(pMin, pMax, targetTicks, asset.decimals);
       ctx.strokeStyle = c.grid;
       ctx.lineWidth = 1;
-      ctx.font = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+      ctx.font = '10.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
       ctx.fillStyle = c.axisText;
       ctx.textAlign = 'left';
-      const gridLines = Math.max(4, Math.min(8, Math.floor(m.mainH / 48)));
-      for (let g = 0; g <= gridLines; g++) {
-        const gy = m.padT + (g / gridLines) * m.mainH;
-        const val = pMax - (g / gridLines) * (pMax - pMin);
+      for (let g = 0; g < priceTicks.length; g++) {
+        const val = priceTicks[g];
+        const gy = yFor(val);
+        if (gy < m.padT + 4 || gy > m.padT + m.mainH - 4) continue;
+        const py = Math.round(gy) + 0.5;
+        ctx.strokeStyle = c.grid;
         ctx.beginPath();
-        ctx.moveTo(m.padL, gy);
-        ctx.lineTo(w - m.padR, gy);
+        ctx.moveTo(m.padL, py);
+        ctx.lineTo(axisX, py);
         ctx.stroke();
-        ctx.fillText(TV.data.formatPrice(val, asset.decimals), w - m.padR + 6, gy + 3.5);
+        // Crisp tick notch on side axis border
+        ctx.strokeStyle = c.border;
+        ctx.beginPath();
+        ctx.moveTo(axisX, py);
+        ctx.lineTo(axisX + 4, py);
+        ctx.stroke();
+        ctx.fillText(TV.data.formatPrice(val, tickDec), axisX + 7, gy + 3.5, m.padR - 10);
       }
 
       // Vertical time grid
@@ -452,11 +608,57 @@
         });
       }
 
-      // Moving Averages
+      // Moving Averages & Trend / Volatility Overlays
+      if (state.overlays.ichimoku && ta.ichimokuObj) {
+        const ic = ta.ichimokuObj;
+        for (let i = start + 1; i < end; i++) {
+          const a0 = ic.spanA[i - 1], b0 = ic.spanB[i - 1], a1 = ic.spanA[i], b1 = ic.spanB[i];
+          if (a0 === null || b0 === null || a1 === null || b1 === null) continue;
+          ctx.fillStyle = a1 >= b1 ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)';
+          ctx.beginPath();
+          ctx.moveTo(xFor(i - 1), yFor(a0)); ctx.lineTo(xFor(i), yFor(a1));
+          ctx.lineTo(xFor(i), yFor(b1)); ctx.lineTo(xFor(i - 1), yFor(b0));
+          ctx.closePath(); ctx.fill();
+        }
+        drawSeries(ctx, ic.tenkan, start, end, xFor, yFor, '#0ea5e9', 1.2);
+        drawSeries(ctx, ic.kijun, start, end, xFor, yFor, '#ef4444', 1.2);
+        drawSeries(ctx, ic.spanA, start, end, xFor, yFor, 'rgba(16,185,129,0.65)', 1, [2, 2]);
+        drawSeries(ctx, ic.spanB, start, end, xFor, yFor, 'rgba(239,68,68,0.65)', 1, [2, 2]);
+      }
+      if (state.overlays.keltner && ta.keltnerObj) {
+        drawSeries(ctx, ta.keltnerObj.upper, start, end, xFor, yFor, '#38bdf8', 1.1, [4, 2]);
+        drawSeries(ctx, ta.keltnerObj.lower, start, end, xFor, yFor, '#38bdf8', 1.1, [4, 2]);
+        drawSeries(ctx, ta.keltnerObj.mid, start, end, xFor, yFor, '#0284c7', 1);
+      }
+      if (state.overlays.donchian && ta.donchianObj) {
+        drawSeries(ctx, ta.donchianObj.upper, start, end, xFor, yFor, '#84cc16', 1.1, [5, 3]);
+        drawSeries(ctx, ta.donchianObj.lower, start, end, xFor, yFor, '#84cc16', 1.1, [5, 3]);
+        drawSeries(ctx, ta.donchianObj.mid, start, end, xFor, yFor, 'rgba(132,204,22,0.6)', 0.9, [2, 2]);
+      }
       if (state.overlays.sma20) drawSeries(ctx, ta.sma20, start, end, xFor, yFor, c.sma20, 1.5);
       if (state.overlays.sma50) drawSeries(ctx, ta.sma50, start, end, xFor, yFor, c.sma50, 1.5);
+      if (state.overlays.sma200 && ta.sma200) drawSeries(ctx, ta.sma200, start, end, xFor, yFor, '#e11d48', 1.7);
       if (state.overlays.ema20) drawSeries(ctx, ta.ema20, start, end, xFor, yFor, c.ema20, 1.5);
       if (state.overlays.ema50) drawSeries(ctx, ta.ema50, start, end, xFor, yFor, c.ema50, 1.5);
+      if (state.overlays.ema200 && ta.ema200) drawSeries(ctx, ta.ema200, start, end, xFor, yFor, '#f97316', 1.7);
+      if (state.overlays.vwap && ta.vwapArr) drawSeries(ctx, ta.vwapArr, start, end, xFor, yFor, '#14b8a6', 1.6, [3, 2]);
+      if (state.overlays.supertrend && ta.supertrendObj) {
+        const st = ta.supertrendObj;
+        ctx.lineWidth = 1.9;
+        for (let i = start + 1; i < end; i++) {
+          if (st.line[i - 1] === null || st.line[i] === null) continue;
+          ctx.strokeStyle = st.dir[i] === 1 ? '#22c55e' : '#ef4444';
+          ctx.beginPath(); ctx.moveTo(xFor(i - 1), yFor(st.line[i - 1])); ctx.lineTo(xFor(i), yFor(st.line[i])); ctx.stroke();
+        }
+      }
+      if (state.overlays.psar && ta.psarArr) {
+        for (let i = start; i < end; i++) {
+          const pv = ta.psarArr[i];
+          if (pv === null) continue;
+          ctx.fillStyle = pv < candles[i].close ? '#10b981' : '#f43f5e';
+          ctx.beginPath(); ctx.arc(xFor(i), yFor(pv), 2.1, 0, Math.PI * 2); ctx.fill();
+        }
+      }
 
       // Custom User Drawings: Trendline, H-Line, Ray, Box, Ellipse, Triangle, Fib, Ruler, Text, Icon
       const custom = getCustomLines();
@@ -664,10 +866,18 @@
 
       ctx.restore(); // end main clip
 
-      // Live last-price tag on right axis
+      // Color-coded right-axis readout badges (Entry / SL / TP1–TP3 + Live Last Price) with anti-overlap nudging
+      const badgeQueue = [];
+      if (state.levels) {
+        if (state.levels.entry) badgeQueue.push({ price: state.levels.entry, bg: '#2563eb', txt: 'E ' + TV.data.formatPrice(state.levels.entry, asset.decimals), prio: 2 });
+        if (state.levels.stopLoss) badgeQueue.push({ price: state.levels.stopLoss, bg: c.bear, txt: 'SL ' + TV.data.formatPrice(state.levels.stopLoss, asset.decimals), prio: 2 });
+        if (state.levels.tp1) badgeQueue.push({ price: state.levels.tp1, bg: c.bull, txt: (state.levels.tp2 || state.levels.tp3 ? 'TP1 ' : 'TP ') + TV.data.formatPrice(state.levels.tp1, asset.decimals), prio: 2 });
+        if (state.levels.tp2) badgeQueue.push({ price: state.levels.tp2, bg: c.bull, txt: 'TP2 ' + TV.data.formatPrice(state.levels.tp2, asset.decimals), prio: 1 });
+        if (state.levels.tp3) badgeQueue.push({ price: state.levels.tp3, bg: c.bull, txt: 'TP3 ' + TV.data.formatPrice(state.levels.tp3, asset.decimals), prio: 1 });
+      }
       const last = candles[total - 1];
       if (last) {
-        const ly = Math.max(m.padT + 8, Math.min(m.padT + m.mainH - 8, yFor(last.close)));
+        const ly = Math.max(m.padT + 9, Math.min(m.padT + m.mainH - 9, yFor(last.close)));
         const tagCol = last.close >= last.open ? c.bull : c.bear;
         ctx.strokeStyle = tagCol;
         ctx.setLineDash([2, 3]);
@@ -677,12 +887,35 @@
         ctx.lineTo(w - m.padR, ly);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = tagCol;
-        ctx.fillRect(w - m.padR + 2, ly - 9, m.padR - 10, 18);
-        ctx.fillStyle = '#fff';
-        ctx.textAlign = 'left';
-        ctx.font = 'bold 10.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
-        ctx.fillText(TV.data.formatPrice(last.close, asset.decimals), w - m.padR + 6, ly + 3.5);
+        badgeQueue.push({ price: last.close, bg: tagCol, txt: TV.data.formatPrice(last.close, asset.decimals), prio: 3 });
+      }
+      // Compute clamped Y and nudge overlapping badges vertically so every badge stays readable
+      const placed = badgeQueue
+        .map((b) => ({ ...b, y: Math.max(m.padT + 9, Math.min(m.padT + m.mainH - 9, yFor(b.price))) }))
+        .sort((a, b) => a.y - b.y);
+      for (let i = 1; i < placed.length; i++) {
+        if (placed[i].y - placed[i - 1].y < 19) placed[i].y = placed[i - 1].y + 19;
+      }
+      for (let i = placed.length - 1; i >= 0; i--) {
+        if (placed[i].y > m.padT + m.mainH - 9) placed[i].y = m.padT + m.mainH - 9;
+        if (i > 0 && placed[i].y - placed[i - 1].y < 19) placed[i - 1].y = Math.max(m.padT + 9, placed[i].y - 19);
+      }
+      placed.sort((a, b) => a.prio - b.prio).forEach((b) => {
+        drawAxisBadge(ctx, w - m.padR, m.padR, b.y, b.txt, b.bg, '#ffffff', m.padT, m.padT + m.mainH);
+      });
+
+      // On-canvas clickable AUTO badge on right axis when manual vertical scale is active
+      if (!state.autoScale) {
+        const abx = w - m.padR + 6, aby = m.padT + m.mainH - 22, abw = 46, abh = 17;
+        ctx.fillStyle = '#0ea5e9';
+        ctx.fillRect(abx, aby, abw, abh);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 9.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+        ctx.fillText('AUTO', abx + abw / 2, aby + 11.5);
+        state._autoPill = { x: abx, y: aby, w: abw, h: abh };
+      } else {
+        state._autoPill = null;
       }
 
       // Volume Panel
@@ -721,19 +954,48 @@
         state._indHits.push({ key: 'volume', label: 'Volume Bars', col: '#64748b', valText: TV.data.formatCompact(ta.vol.lastVol), x: m.padL + 2, y: vTop, w: 96, h: 16 });
       }
 
-      // Oscillator Sub-Panels
+      // Oscillator & Momentum Sub-Panels (dynamic stacked layout)
       let oscY = m.padT + m.priceTotalH + m.gap;
       state._indHits = state._indHits || [];
+      const pushOsc = (key, label, col, valText) => {
+        state._indHits.push({ key, label, col, valText, x: m.padL + 2, y: oscY, w: 190, h: 18 });
+        oscY += m.oscH + m.gap;
+      };
       if (state.overlays.rsi) {
         drawRsiPanel(ctx, ta.rsiArr, start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c);
         const lv = ta.rsiArr[end - 1];
-        state._indHits.push({ key: 'rsi', label: 'RSI (14)', col: c.rsiLine, valText: lv !== null ? lv.toFixed(1) : '—', x: m.padL + 2, y: oscY, w: 120, h: 18 });
-        oscY += m.oscH + m.gap;
+        pushOsc('rsi', 'RSI (14)', c.rsiLine, lv !== null ? lv.toFixed(1) : '—');
       }
       if (state.overlays.macd) {
         drawMacdPanel(ctx, ta.macdObj, start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, bodyW, c);
         const mv = ta.macdObj.line[end - 1];
-        state._indHits.push({ key: 'macd', label: 'MACD (12,26,9)', col: c.macdLine, valText: mv !== null ? mv.toFixed(Math.abs(mv) < 0.01 ? 5 : 2) : '—', x: m.padL + 2, y: oscY, w: 190, h: 18 });
+        pushOsc('macd', 'MACD (12,26,9)', c.macdLine, mv !== null ? mv.toFixed(Math.abs(mv) < 0.01 ? 5 : 2) : '—');
+      }
+      if (state.overlays.stoch && ta.stochObj) {
+        drawOscPanel(ctx, [{ arr: ta.stochObj.k, col: '#fb7185' }, { arr: ta.stochObj.d, col: '#38bdf8' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `STOCH(14,3) %K ${ta.stochObj.k[end - 1]?.toFixed(1) ?? '—'} · %D ${ta.stochObj.d[end - 1]?.toFixed(1) ?? '—'}`, min: 0, max: 100, bands: [20, 80] });
+        pushOsc('stoch', 'Stochastic (14,3)', '#fb7185', ta.stochObj.k[end - 1]?.toFixed(1) ?? '—');
+      }
+      if (state.overlays.atr && ta.atrArr) {
+        const av = ta.atrArr[end - 1];
+        drawOscPanel(ctx, [{ arr: ta.atrArr, col: '#fbbf24' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `ATR(14) ${av !== null ? TV.data.formatPrice(av, asset.decimals) : '—'}` });
+        pushOsc('atr', 'ATR (14)', '#fbbf24', av !== null ? TV.data.formatPrice(av, asset.decimals) : '—');
+      }
+      if (state.overlays.adx && ta.adxObj) {
+        drawOscPanel(ctx, [{ arr: ta.adxObj.adx, col: '#2dd4bf' }, { arr: ta.adxObj.plusDI, col: '#10b981' }, { arr: ta.adxObj.minusDI, col: '#ef4444' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `ADX(14) ${ta.adxObj.adx[end - 1]?.toFixed(1) ?? '—'} · +DI ${ta.adxObj.plusDI[end - 1]?.toFixed(0) ?? '—'} · -DI ${ta.adxObj.minusDI[end - 1]?.toFixed(0) ?? '—'}`, min: 0, max: 60, bands: [25] });
+        pushOsc('adx', 'ADX (14)', '#2dd4bf', ta.adxObj.adx[end - 1]?.toFixed(1) ?? '—');
+      }
+      if (state.overlays.cci && ta.cciArr) {
+        drawOscPanel(ctx, [{ arr: ta.cciArr, col: '#a3e635' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `CCI(20) ${ta.cciArr[end - 1]?.toFixed(1) ?? '—'}`, bands: [-100, 100] });
+        pushOsc('cci', 'CCI (20)', '#a3e635', ta.cciArr[end - 1]?.toFixed(1) ?? '—');
+      }
+      if (state.overlays.obv && ta.obvArr) {
+        const ov = ta.obvArr[end - 1];
+        drawOscPanel(ctx, [{ arr: ta.obvArr, col: '#818cf8' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `OBV ${TV.data.formatCompact(ov || 0)}`, compact: true });
+        pushOsc('obv', 'OBV', '#818cf8', TV.data.formatCompact(ov || 0));
+      }
+      if (state.overlays.willr && ta.willrArr) {
+        drawOscPanel(ctx, [{ arr: ta.willrArr, col: '#f472b6' }], start, end, xFor, oscY, m.oscH, m.padL, m.innerW, w - m.padR, c, { label: `W%R(14) ${ta.willrArr[end - 1]?.toFixed(1) ?? '—'}`, min: -100, max: 0, bands: [-20, -80] });
+        pushOsc('willr', 'Williams %R (14)', '#f472b6', ta.willrArr[end - 1]?.toFixed(1) ?? '—');
       }
 
       // Crosshair
@@ -758,12 +1020,7 @@
 
         if (state.hoverY >= m.padT && state.hoverY <= m.padT + m.mainH) {
           const hp = priceForY(state.hoverY);
-          ctx.fillStyle = c.crossBg;
-          ctx.fillRect(w - m.padR + 2, state.hoverY - 9, m.padR - 10, 18);
-          ctx.fillStyle = c.crossText;
-          ctx.textAlign = 'left';
-          ctx.font = '10.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
-          ctx.fillText(TV.data.formatPrice(hp, asset.decimals), w - m.padR + 6, state.hoverY + 3.5);
+          drawAxisBadge(ctx, w - m.padR, m.padR, state.hoverY, TV.data.formatPrice(hp, tickDec), c.crossBg, c.crossText, m.padT, m.padT + m.mainH);
         }
       }
 
@@ -771,9 +1028,17 @@
       const legendItems = [];
       if (state.overlays.ema20 && ta.ema20[activeIdx] !== null) legendItems.push({ key: 'ema20', label: 'EMA (20)', txt: `EMA20 ${TV.data.formatPrice(ta.ema20[activeIdx], asset.decimals)}`, col: c.ema20 });
       if (state.overlays.ema50 && ta.ema50[activeIdx] !== null) legendItems.push({ key: 'ema50', label: 'EMA (50)', txt: `EMA50 ${TV.data.formatPrice(ta.ema50[activeIdx], asset.decimals)}`, col: c.ema50 });
+      if (state.overlays.ema200 && ta.ema200?.[activeIdx] !== null) legendItems.push({ key: 'ema200', label: 'EMA (200)', txt: `EMA200 ${TV.data.formatPrice(ta.ema200[activeIdx], asset.decimals)}`, col: '#f97316' });
       if (state.overlays.sma20 && ta.sma20[activeIdx] !== null) legendItems.push({ key: 'sma20', label: 'SMA (20)', txt: `SMA20 ${TV.data.formatPrice(ta.sma20[activeIdx], asset.decimals)}`, col: c.sma20 });
       if (state.overlays.sma50 && ta.sma50[activeIdx] !== null) legendItems.push({ key: 'sma50', label: 'SMA (50)', txt: `SMA50 ${TV.data.formatPrice(ta.sma50[activeIdx], asset.decimals)}`, col: c.sma50 });
+      if (state.overlays.sma200 && ta.sma200?.[activeIdx] !== null) legendItems.push({ key: 'sma200', label: 'SMA (200)', txt: `SMA200 ${TV.data.formatPrice(ta.sma200[activeIdx], asset.decimals)}`, col: '#e11d48' });
+      if (state.overlays.vwap && ta.vwapArr?.[activeIdx] !== null) legendItems.push({ key: 'vwap', label: 'VWAP', txt: `VWAP ${TV.data.formatPrice(ta.vwapArr[activeIdx], asset.decimals)}`, col: '#14b8a6' });
       if (state.overlays.bb && ta.bb.upper[activeIdx] !== null) legendItems.push({ key: 'bb', label: 'Bollinger Bands', txt: `BB ${TV.data.formatPrice(ta.bb.upper[activeIdx], asset.decimals)}/${TV.data.formatPrice(ta.bb.lower[activeIdx], asset.decimals)}`, col: c.bb });
+      if (state.overlays.keltner && ta.keltnerObj?.upper[activeIdx] !== null) legendItems.push({ key: 'keltner', label: 'Keltner Channels', txt: `KC ${TV.data.formatPrice(ta.keltnerObj.upper[activeIdx], asset.decimals)}`, col: '#38bdf8' });
+      if (state.overlays.donchian && ta.donchianObj?.upper[activeIdx] !== null) legendItems.push({ key: 'donchian', label: 'Donchian Channels', txt: `DC ${TV.data.formatPrice(ta.donchianObj.upper[activeIdx], asset.decimals)}`, col: '#84cc16' });
+      if (state.overlays.supertrend && ta.supertrendObj?.line[activeIdx] !== null) legendItems.push({ key: 'supertrend', label: 'Supertrend', txt: `ST ${TV.data.formatPrice(ta.supertrendObj.line[activeIdx], asset.decimals)}`, col: ta.supertrendObj.dir[activeIdx] === 1 ? '#22c55e' : '#ef4444' });
+      if (state.overlays.ichimoku && ta.ichimokuObj?.tenkan[activeIdx] !== null) legendItems.push({ key: 'ichimoku', label: 'Ichimoku Cloud', txt: `ICHI ${TV.data.formatPrice(ta.ichimokuObj.tenkan[activeIdx], asset.decimals)}`, col: '#0ea5e9' });
+      if (state.overlays.psar && ta.psarArr?.[activeIdx] !== null) legendItems.push({ key: 'psar', label: 'Parabolic SAR', txt: `SAR ${TV.data.formatPrice(ta.psarArr[activeIdx], asset.decimals)}`, col: '#f43f5e' });
       if (state.overlays.rsi && ta.rsiArr[activeIdx] !== null) legendItems.push({ key: 'rsi', label: 'RSI (14)', txt: `RSI(14) ${ta.rsiArr[activeIdx].toFixed(1)}`, col: c.rsiLine });
       if (state.overlays.macd && ta.macdObj.line[activeIdx] !== null) {
         const ml = ta.macdObj.line[activeIdx];
@@ -940,6 +1205,54 @@
       ctx.textAlign = 'left';
       ctx.font = 'bold 10.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
       ctx.fillText(`MACD(12,26,9) ${fmtM(ll)} · Sig ${fmtM(ls)} · Hist ${fmtM(lh)}`, left + 6, top + 12);
+    }
+
+    function drawOscPanel(ctx, seriesList, start, end, xFor, top, height, left, width, axisX, c, opts) {
+      ctx.fillStyle = c.bg;
+      ctx.fillRect(left, top, width, height);
+      ctx.strokeStyle = c.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left, top, width, height);
+
+      let min = opts.min !== undefined ? opts.min : Infinity;
+      let max = opts.max !== undefined ? opts.max : -Infinity;
+      if (opts.min === undefined || opts.max === undefined) {
+        seriesList.forEach((s) => {
+          for (let i = start; i < end; i++) {
+            const v = s.arr[i];
+            if (v !== null && v !== undefined && isFinite(v)) {
+              if (v < min) min = v;
+              if (v > max) max = v;
+            }
+          }
+        });
+        if (!isFinite(min) || !isFinite(max) || max === min) { min = 0; max = 1; }
+        const pad = (max - min) * 0.1;
+        min -= pad; max += pad;
+      }
+      const yO = (v) => top + (1 - (v - min) / Math.max(1e-9, max - min)) * height;
+
+      ctx.font = '9.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+      ctx.textAlign = 'left';
+      ctx.fillStyle = c.axisText;
+      if (Array.isArray(opts.bands)) {
+        opts.bands.forEach((bv) => {
+          const by = yO(bv);
+          if (by < top + 2 || by > top + height - 2) return;
+          ctx.strokeStyle = c.grid;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(left, by); ctx.lineTo(left + width, by); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillText(String(bv), axisX + 6, by + 3);
+        });
+      } else {
+        ctx.fillText(opts.compact ? TV.data.formatCompact(max) : max.toFixed(Math.abs(max) < 1 ? 4 : 1), axisX + 6, top + 10);
+        ctx.fillText(opts.compact ? TV.data.formatCompact(min) : min.toFixed(Math.abs(min) < 1 ? 4 : 1), axisX + 6, top + height - 3);
+      }
+      seriesList.forEach((s) => drawSeries(ctx, s.arr, start, end, xFor, yO, s.col, 1.35));
+      ctx.fillStyle = seriesList[0] ? seriesList[0].col : c.axisText;
+      ctx.font = 'bold 10px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+      ctx.fillText(opts.label || '', left + 6, top + 12);
     }
 
     // Event bindings
@@ -1164,7 +1477,7 @@
         else canvas.style.cursor = 'crosshair';
       }
 
-      // Interactive vertical price-axis drag scaling (stretches/compresses candlesticks & wicks proportionally)
+      // Interactive vertical price-axis drag scaling (stretches/compresses candlesticks & wicks proportionally, rAF-throttled)
       if (state.isScalingPrice && state._map) {
         const dy = p.y - state.scaleStartY;
         const startSpan = Math.max(1e-9, state.scaleStartMax - state.scaleStartMin);
@@ -1175,14 +1488,20 @@
         state.manualScaleMin = mid - nextSpan / 2;
         state.manualScaleMax = mid + nextSpan / 2;
         updateZoomLabel();
-        draw();
+        scheduleDraw();
         return;
       }
 
       if (state.isDragging && state._map && !state.drawMode) {
         const dx = p.x - state.dragStartX;
-        const shift = Math.round((dx / state._map.m.innerW) * (state._map.totalSlots || state._map.count));
-        state.rightOffset = state.dragStartOffset + shift;
+        const candlesPerPx = (state._map.totalSlots || state._map.count) / Math.max(1, state._map.m.innerW);
+        state.rightOffset = state.dragStartOffset + dx * candlesPerPx;
+        const nowTs = performance.now();
+        const dt = Math.max(4, nowTs - lastPanTs);
+        const instantVel = ((p.x - lastPanX) * candlesPerPx) * (16.667 / dt);
+        panVel = panVel * 0.45 + Math.max(-14, Math.min(14, instantVel)) * 0.55;
+        lastPanX = p.x;
+        lastPanTs = nowTs;
 
         // Vertical pan when dragging in manual price-scale mode (or holding Shift)
         if (e.shiftKey || !state.autoScale) {
@@ -1197,18 +1516,26 @@
           }
         }
       }
-      draw();
+      scheduleDraw();
     };
 
     const onDown = (e) => {
       const p = getPos(e);
-      // Pressing on the right price axis initiates vertical price-scale zoom
+      // Clickable on-canvas AUTO reset pill when manual price scale is active
+      if (state._autoPill && p.x >= state._autoPill.x && p.x <= state._autoPill.x + state._autoPill.w && p.y >= state._autoPill.y && p.y <= state._autoPill.y + state._autoPill.h) {
+        resetAutoScale();
+        return;
+      }
+      // Pressing on the right price axis initiates vertical price-scale zoom with pointer capture
       if (isOnPriceAxis(p) && state._map) {
         state.isScalingPrice = true;
         state.scaleStartY = p.y;
         state.scaleStartMin = state._map.pMin;
         state.scaleStartMax = state._map.pMax;
         canvas.style.cursor = 'ns-resize';
+        if (e.pointerId !== undefined && canvas.setPointerCapture) {
+          try { canvas.setPointerCapture(e.pointerId); state._capPtrId = e.pointerId; } catch (_) {}
+        }
         return;
       }
       const tool = state.drawTool || (state.drawMode ? 'trendline' : 'cursor');
@@ -1290,9 +1617,12 @@
         state.selectedDrawIdx = -1;
         if (typeof renderObjMgr === 'function') renderObjMgr();
       }
+      stopInertia();
       state.isDragging = true;
       state.dragStartX = p.x;
       state.dragStartY = p.y;
+      lastPanX = p.x;
+      lastPanTs = performance.now();
       state.dragStartOffset = state.rightOffset;
       if (state._map) {
         state.dragStartScaleMin = state._map.pMin;
@@ -1300,12 +1630,82 @@
       }
     };
 
-    const onUp = () => {
+    const onUp = (e) => {
+      if (state._capPtrId !== undefined && state._capPtrId !== null && canvas.releasePointerCapture) {
+        try { canvas.releasePointerCapture(state._capPtrId); } catch (_) {}
+        state._capPtrId = null;
+      }
+      const wasPanning = state.isDragging && !state.drawMode;
       state.isDragging = false;
       state.isScalingPrice = false;
       if (state.draggingDraw) {
         state.draggingDraw = null;
         if (typeof renderObjMgr === 'function') renderObjMgr();
+      }
+      if (wasPanning && Math.abs(panVel) >= 0.12 && (performance.now() - lastPanTs) < 120) {
+        startInertia();
+      } else {
+        panVel = 0;
+      }
+    };
+
+    const onTouchStart = (e) => {
+      if (!e.touches.length) return;
+      stopInertia();
+      const rect = canvas.getBoundingClientRect();
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchDist = Math.hypot(dx, dy);
+        pinchAnchorX = ((e.touches[0].clientX + e.touches[1].clientX) / 2) - rect.left;
+        state.isDragging = false;
+        return;
+      }
+      if (e.touches.length === 1 && !state.drawMode) {
+        const tx = e.touches[0].clientX - rect.left;
+        const ty = e.touches[0].clientY - rect.top;
+        state.isDragging = true;
+        state.dragStartX = tx;
+        state.dragStartY = ty;
+        lastPanX = tx;
+        lastPanTs = performance.now();
+        state.dragStartOffset = state.rightOffset;
+      }
+    };
+
+    const onTouchMove = (e) => {
+      if (!e.touches.length) return;
+      const rect = canvas.getBoundingClientRect();
+      if (e.touches.length === 2 && pinchDist !== null) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const nextDist = Math.max(10, Math.hypot(dx, dy));
+        const factor = pinchDist / nextDist;
+        pinchDist = nextDist;
+        applySmoothZoom(Math.max(0.85, Math.min(1.18, factor)), pinchAnchorX);
+        return;
+      }
+      if (e.touches.length === 1 && state.isDragging && state._map && !state.drawMode) {
+        e.preventDefault();
+        const tx = e.touches[0].clientX - rect.left;
+        const candlesPerPx = (state._map.totalSlots || state._map.count) / Math.max(1, state._map.m.innerW);
+        state.rightOffset = state.dragStartOffset + (tx - state.dragStartX) * candlesPerPx;
+        const nowTs = performance.now();
+        const dt = Math.max(4, nowTs - lastPanTs);
+        panVel = panVel * 0.45 + Math.max(-14, Math.min(14, ((tx - lastPanX) * candlesPerPx) * (16.667 / dt))) * 0.55;
+        lastPanX = tx;
+        lastPanTs = nowTs;
+        scheduleDraw();
+      }
+    };
+
+    const onTouchEnd = () => {
+      pinchDist = null;
+      if (state.isDragging) {
+        state.isDragging = false;
+        if (Math.abs(panVel) >= 0.12 && (performance.now() - lastPanTs) < 120) startInertia();
+        else panVel = 0;
       }
     };
     const onLeave = () => { state.hoverX = null; state.hoverY = null; state.isDragging = false; state.isScalingPrice = false; state.draggingDraw = null; draw(); };
@@ -1450,6 +1850,7 @@
 
     const onWheel = (e) => {
       e.preventDefault();
+      stopInertia();
       const p = getPos(e);
       // Scrolling directly over the right price axis zooms the vertical price scale proportionally
       if (isOnPriceAxis(p) && state._map) {
@@ -1602,16 +2003,24 @@
         <button type="button" class="ci-btn" data-ci-quick="macd" title="Toggle MACD (12,26,9) sub-panel">MACD</button>
         <button type="button" class="ci-btn" data-ci-fx="1" title="All indicators"><strong style="font-style:italic;font-family:Georgia,serif">fx</strong></button>
         <div class="ci-menu" style="display:none">
-          <div style="font-size:11.5px;font-weight:700;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--border-subtle)">Live Chart Indicators</div>
-          ${INDICATOR_DEFS.map((d) => `
-            <label class="ci-row">
-              <span class="row" style="gap:7px">
-                <span class="ci-dot" style="background:${d.color}"></span>
-                <span>${d.label}</span>
-              </span>
-              <input type="checkbox" data-ci-key="${d.key}" ${state.overlays[d.key] ? 'checked' : ''} />
-            </label>
-          `).join('')}
+          <div class="row-between" style="font-size:11.5px;font-weight:700;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--border-subtle)">
+            <span>All Indicators (${INDICATOR_DEFS.length})</span>
+            <button type="button" class="btn-ghost" data-ci-clear="1" style="font-size:10.5px;padding:1px 6px;cursor:pointer;color:var(--bear)">Clear</button>
+          </div>
+          <div class="ci-menu-scroll">
+            ${['Trend / Overlays', 'Levels', 'Sub-Panels'].map((grp) => `
+              <div class="ci-group-lbl">${grp}</div>
+              ${INDICATOR_DEFS.filter((d) => d.group === grp).map((d) => `
+                <label class="ci-row">
+                  <span class="row" style="gap:7px">
+                    <span class="ci-dot" style="background:${d.color}"></span>
+                    <span>${d.label}</span>
+                  </span>
+                  <input type="checkbox" data-ci-key="${d.key}" ${state.overlays[d.key] ? 'checked' : ''} />
+                </label>
+              `).join('')}
+            `).join('')}
+          </div>
         </div>
       `;
       indBar.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -1652,6 +2061,16 @@
           draw();
         };
       });
+      const clrBtn = indBar.querySelector('[data-ci-clear]');
+      if (clrBtn) {
+        clrBtn.onclick = (e) => {
+          e.stopPropagation();
+          INDICATOR_DEFS.forEach((d) => { state.overlays[d.key] = false; });
+          saveOverlays(state.overlays);
+          syncIndBar();
+          draw();
+        };
+      }
       parent.appendChild(indBar);
       document.addEventListener('click', onDocClickClose);
       syncIndBar();
@@ -1898,16 +2317,41 @@
       renderObjMgr();
     }
 
+    const onAxisPointerDown = (e) => {
+      if (e.pointerType !== 'mouse' && e.button !== 0 && e.button !== undefined) return;
+      const p = getPos(e);
+      if (state._autoPill && p.x >= state._autoPill.x && p.x <= state._autoPill.x + state._autoPill.w && p.y >= state._autoPill.y && p.y <= state._autoPill.y + state._autoPill.h) {
+        resetAutoScale();
+        return;
+      }
+      if (isOnPriceAxis(p) && state._map && canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); state._capPtrId = e.pointerId; } catch (_) {}
+      }
+    };
+    const onAxisPointerMove = (e) => {
+      if (state.isScalingPrice) onMove(e);
+    };
+    const onAxisPointerUp = (e) => {
+      if (state._capPtrId !== undefined && state._capPtrId !== null) onUp(e);
+    };
+
+    canvas.addEventListener('pointerdown', onAxisPointerDown);
+    canvas.addEventListener('pointermove', onAxisPointerMove);
+    canvas.addEventListener('pointerup', onAxisPointerUp);
+    canvas.addEventListener('pointercancel', onAxisPointerUp);
     canvas.addEventListener('mousemove', onMove);
     canvas.addEventListener('mousedown', onDown);
     window.addEventListener('mouseup', onUp);
     window.addEventListener('keydown', onKeyDown);
     canvas.addEventListener('mouseleave', onLeave);
     canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('touchstart', onTouchStart, { passive: true });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
     canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('contextmenu', onContextMenu);
 
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => draw()) : null;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleDraw()) : null;
     if (ro && canvas.parentElement) ro.observe(canvas.parentElement);
 
     draw();
@@ -1915,8 +2359,25 @@
     return {
       state,
       draw,
-      setSymbol(sym) { state.symbol = sym; state.rightOffset = 0; state.pendingPoint = null; state.selectedDrawIdx = -1; resetAutoScale(); },
-      setTimeframe(tf) { state.timeframe = tf; state.rightOffset = 0; state.pendingPoint = null; state.selectedDrawIdx = -1; resetAutoScale(); },
+      scheduleDraw,
+      setSymbol(sym) {
+        stopInertia();
+        state.symbol = sym;
+        state.rightOffset = 0;
+        state.pendingPoint = null;
+        state.selectedDrawIdx = -1;
+        if (TV.live && TV.live.setActiveStream) TV.live.setActiveStream(sym, state.timeframe);
+        resetAutoScale();
+      },
+      setTimeframe(tf) {
+        stopInertia();
+        state.timeframe = tf;
+        state.rightOffset = 0;
+        state.pendingPoint = null;
+        state.selectedDrawIdx = -1;
+        if (TV.live && TV.live.setActiveStream) TV.live.setActiveStream(state.symbol, tf);
+        resetAutoScale();
+      },
       resetAutoScale,
       zoomPriceScale,
       setType(t) { state.chartType = t; draw(); },
@@ -1954,12 +2415,21 @@
       resetZoom() { onDblClick(); },
       snapshot() { return canvas.toDataURL('image/png'); },
       destroy() {
+        stopInertia();
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+        canvas.removeEventListener('pointerdown', onAxisPointerDown);
+        canvas.removeEventListener('pointermove', onAxisPointerMove);
+        canvas.removeEventListener('pointerup', onAxisPointerUp);
+        canvas.removeEventListener('pointercancel', onAxisPointerUp);
         canvas.removeEventListener('mousemove', onMove);
         canvas.removeEventListener('mousedown', onDown);
         window.removeEventListener('mouseup', onUp);
         window.removeEventListener('keydown', onKeyDown);
         canvas.removeEventListener('mouseleave', onLeave);
         canvas.removeEventListener('wheel', onWheel);
+        canvas.removeEventListener('touchstart', onTouchStart);
+        canvas.removeEventListener('touchmove', onTouchMove);
+        canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('dblclick', onDblClick);
         canvas.removeEventListener('contextmenu', onContextMenu);
         closeIndCtxMenu();

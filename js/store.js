@@ -172,16 +172,73 @@
     save(KEYS.theme, theme);
   }
 
+  function inferAssetClass(symbol) {
+    if (symbol === 'XAU/USD' || symbol === 'XAG/USD') return 'metal';
+    const asset = TV.data && TV.data.getAsset ? TV.data.getAsset(symbol) : null;
+    const cat = (asset && asset.category || '').toLowerCase();
+    if (cat === 'crypto') return 'crypto';
+    if (cat === 'forex') return 'forex';
+    if (cat === 'commodities' || cat === 'commodity') return 'commodity';
+    if (cat === 'stocks' || cat === 'stock') return 'stock';
+    return 'crypto';
+  }
+
+  async function syncWatchlistStarRemote(symbol, starred, sortOrder) {
+    if (!TV.supabase || !TV.supabase.isConfigured()) return;
+    try {
+      const sb = await TV.supabase.getClient();
+      const { data: { user } } = sb ? await sb.auth.getUser() : { data: { user: null } };
+      if (!sb || !user) return;
+      if (starred) {
+        await sb.from('watchlist_stars').upsert({
+          user_id: user.id,
+          symbol,
+          asset_class: inferAssetClass(symbol),
+          sort_order: sortOrder || 0
+        }, { onConflict: 'user_id,symbol' });
+      } else {
+        await sb.from('watchlist_stars').delete().eq('user_id', user.id).eq('symbol', symbol);
+      }
+    } catch (_) {}
+  }
+
+  async function syncWatchlistFromSupabase() {
+    if (!TV.supabase || !TV.supabase.isConfigured()) return state.watchlist;
+    try {
+      const sb = await TV.supabase.getClient();
+      const { data: { user } } = sb ? await sb.auth.getUser() : { data: { user: null } };
+      if (!sb || !user) return state.watchlist;
+      const { data, error } = await sb
+        .from('watchlist_stars')
+        .select('symbol, sort_order')
+        .eq('user_id', user.id)
+        .order('sort_order', { ascending: true });
+      if (!error && Array.isArray(data) && data.length) {
+        state.watchlist = migrateWatchlist(data.map((r) => r.symbol));
+        save(KEYS.watchlist, state.watchlist);
+      }
+    } catch (_) {}
+    return state.watchlist;
+  }
+
+  function isStarred(symbol) {
+    return state.watchlist.includes(normalizeSymbol(symbol));
+  }
+
   function toggleWatchlist(symbol) {
-    const idx = state.watchlist.indexOf(symbol);
-    if (idx >= 0) {
+    const norm = normalizeSymbol(symbol);
+    const idx = state.watchlist.indexOf(norm);
+    const adding = idx < 0;
+    if (!adding) {
       state.watchlist.splice(idx, 1);
-      toast(`Removed ${symbol} from watchlist`, 'info');
+      toast(`Removed ${norm} from watchlist`, 'info');
     } else {
-      state.watchlist.unshift(symbol);
-      toast(`Added ${symbol} to watchlist`, 'bull');
+      state.watchlist.unshift(norm);
+      toast(`Starred ${norm} in watchlist`, 'bull');
     }
     save(KEYS.watchlist, state.watchlist);
+    syncWatchlistStarRemote(norm, adding, 0);
+    return adding;
   }
 
   function addAlert(alert) {
@@ -303,6 +360,7 @@
     const session = { id: user.id, name: user.name, email: user.email, experience: user.experience, currency: user.currency, defaultRisk: user.defaultRisk };
     state.user = session;
     save(KEYS.session, session);
+    syncWatchlistFromSupabase();
     return session;
   }
 
@@ -323,6 +381,7 @@
     const session = { id: found.id, name: found.name, email: found.email, experience: found.experience, currency: found.currency, defaultRisk: found.defaultRisk || 1.0 };
     state.user = session;
     save(KEYS.session, session);
+    syncWatchlistFromSupabase();
     return session;
   }
 
@@ -340,6 +399,7 @@
     };
     state.user = session;
     save(KEYS.session, session);
+    syncWatchlistFromSupabase();
     return session;
   }
 
@@ -387,6 +447,8 @@
     normalizeSymbol,
     setTheme,
     toggleWatchlist,
+    isStarred,
+    syncWatchlistFromSupabase,
     addAlert,
     removeAlert,
     resetAlert,
