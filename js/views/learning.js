@@ -53,6 +53,7 @@
                 <strong class="mono">${done.length} / ${lessons.length} (${pct}%)</strong>
               </div>
               <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <button type="button" class="btn btn-sm btn-primary" id="lc-ai-help" style="width:100%;margin-top:8px">${TV.icon('bot', 13)} AI Learning Assistant</button>
             </div>
           </div>
         </section>
@@ -101,6 +102,18 @@
       </div>
     `;
 
+    const lcAiBtn = container.querySelector('#lc-ai-help');
+    if (lcAiBtn) lcAiBtn.onclick = () => {
+      if (TV.views.beginners && TV.views.beginners.openLearningAssistant) {
+        TV.views.beginners.openLearningAssistant({
+          title: 'Learning Center (Beginner Help)',
+          def: 'Ask simple questions about candlestick patterns, chart patterns, support & resistance, trend & volume, liquidity, and basic risk.',
+          example: 'Try asking: "What is support and resistance in simple words?" or "How does a stop loss protect me?"',
+          mistake: 'Jumping into advanced strategies or risking real money before practicing the basics in Demo mode.',
+          category: 'Learning Center'
+        });
+      }
+    };
     container.querySelectorAll('[data-lcat]').forEach((b) => {
       b.onclick = () => { activeCat = b.dataset.lcat; render(container); };
     });
@@ -152,14 +165,28 @@
             </div>
           ` : ''}
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn" id="lm-practice">${TV.icon('candles', 13)} Practice on Chart</button>
+        <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary" id="lm-ai-help">${TV.icon('bot', 13)} AI Learning Assistant</button>
+            <button type="button" class="btn" id="lm-practice">${TV.icon('candles', 13)} Practice on Chart</button>
+          </div>
           <button type="button" class="btn ${isDone ? '' : 'btn-bull'}" id="lm-complete">${TV.icon('check', 13)} ${isDone ? 'Mark Incomplete' : 'Mark Completed'}</button>
         </div>
       </div>
     `;
     document.body.appendChild(wrap);
     wrap.querySelector('#lm-close').onclick = () => wrap.remove();
+    wrap.querySelector('#lm-ai-help').onclick = () => {
+      if (TV.views.beginners && TV.views.beginners.openLearningAssistant) {
+        TV.views.beginners.openLearningAssistant({
+          title: l.title,
+          def: l.summary,
+          example: (l.points && l.points[0]) || '',
+          mistake: (l.points && l.points[l.points.length - 1]) || '',
+          category: l.category
+        });
+      }
+    };
     wrap.querySelector('#lm-practice').onclick = () => { wrap.remove(); TV.app.navigate('technical'); };
     wrap.querySelector('#lm-complete').onclick = () => {
       TV.store.toggleLessonComplete(l.id);

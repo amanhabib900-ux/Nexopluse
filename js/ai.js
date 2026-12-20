@@ -531,5 +531,161 @@
     await run();
   }
 
-  TV.ai = { generateReply, analyzeChartImage, buildSimpleTradeIdea, resizeImageFile, openAnnotatedAnalysisModal };
+  // Institutional-grade 6-Check Confluence Analyst (strict 4/6 gate & min 1:2 R:R to TP2; outputs exact chart-annotation JSON)
+  function evaluateConfluenceSignal(symbol, timeframe) {
+    const asset = TV.data.getAsset(symbol || 'BTC/USDT');
+    const tfNorm = String(timeframe || '1h').toLowerCase();
+    const tfKey = tfNorm === '1h' ? '1H' : tfNorm === '4h' ? '4H' : tfNorm === '1d' ? '1D' : tfNorm === '15m' ? '15m' : (timeframe || '1H');
+    const dec = asset.decimals;
+    const round = (v) => Number(Number(v || 0).toFixed(dec));
+
+    const ltfCandles = TV.data.getCandles(asset.symbol, tfKey) || [];
+    const htf4h = TV.data.getCandles(asset.symbol, '4H') || ltfCandles;
+    const htf1d = TV.data.getCandles(asset.symbol, '1D') || htf4h;
+
+    if (ltfCandles.length < 30) {
+      return {
+        asset: asset.symbol,
+        timeframe: tfNorm,
+        signal: 'NO_TRADE',
+        confidence_score: 0,
+        confluence_passed: '0/6',
+        entry_zone: { min: 0, max: 0 },
+        stop_loss: 0,
+        take_profits: { tp1: 0, tp2: 0, tp3: 0 },
+        risk_reward_to_tp2: '1:0.0',
+        market_bias: 'Ranging',
+        key_levels: { support: [], resistance: [] },
+        reasoning: ['Insufficient OHLCV history (<30 bars) to validate market structure and ATR(14).'],
+        invalidation_note: 'Wait for historical candle series to load completely.',
+        risk_warning: 'Not financial advice. Trade with proper position sizing.'
+      };
+    }
+
+    const ta = TV.ta.analyze(ltfCandles);
+    const ta4 = TV.ta.analyze(htf4h);
+    const ta1d = TV.ta.analyze(htf1d);
+    const s = ta.snapshot;
+    const price = ltfCandles[ltfCandles.length - 1].close;
+    const atr = Math.max(s.atr || 0, price * 0.004);
+
+    // Structure helper (last 24 bars halves: HH/HL vs LH/LL)
+    const detectStructure = (bars) => {
+      const slice = bars.slice(-24);
+      if (slice.length < 10) return 'Ranging';
+      const mid = Math.floor(slice.length / 2);
+      const hi1 = Math.max(...slice.slice(0, mid).map((b) => b.high));
+      const lo1 = Math.min(...slice.slice(0, mid).map((b) => b.low));
+      const hi2 = Math.max(...slice.slice(mid).map((b) => b.high));
+      const lo2 = Math.min(...slice.slice(mid).map((b) => b.low));
+      if (hi2 > hi1 && lo2 > lo1) return 'Bullish';
+      if (hi2 < hi1 && lo2 < lo1) return 'Bearish';
+      return 'Ranging';
+    };
+
+    const st4 = detectStructure(htf4h);
+    const st1d = detectStructure(htf1d);
+    const ema50_4 = ta4.snapshot.ema50;
+    const ema200_4 = (ta4.ema200 && ta4.ema200.slice().reverse().find((v) => v !== null)) || ta4.snapshot.sma50 || ema50_4;
+    const marketBias = (st4 === 'Bullish' && (ema50_4 >= ema200_4 || st1d === 'Bullish')) ? 'Bullish'
+      : (st4 === 'Bearish' && (ema50_4 <= ema200_4 || st1d === 'Bearish')) ? 'Bearish' : 'Ranging';
+    const leanDir = marketBias !== 'Ranging' ? marketBias : (s.ema20 >= s.ema50 ? 'Bullish' : 'Bearish');
+    const isLong = leanDir === 'Bullish';
+
+    const supports = (ta.sr.supports || []).slice(0, 3).map((x) => round(x.avg));
+    const resistances = (ta.sr.resistances || []).slice(0, 3).map((x) => round(x.avg));
+    const nearSup = ta.sr.supports[0] ? ta.sr.supports[0].avg : price - atr * 1.8;
+    const nearRes = ta.sr.resistances[0] ? ta.sr.resistances[0].avg : price + atr * 1.8;
+
+    const reasoning = [];
+    let passed = 0;
+
+    // 1. Higher-Timeframe Bias (4H / 1D structure + EMA 50/200)
+    const c1 = marketBias !== 'Ranging' && ((isLong && ema50_4 >= ema200_4) || (!isLong && ema50_4 <= ema200_4));
+    if (c1) { passed++; reasoning.push(`HTF Bias aligned (${marketBias}): 4H structure ${st4}, 1D ${st1d}, EMA50 ${isLong ? '≥' : '≤'} EMA200.`); }
+    else reasoning.push(`HTF Bias weak/mixed: 4H=${st4}, 1D=${st1d}.`);
+
+    // 2. Key Levels & Liquidity (1H/4H S/R proximity or recent sweep)
+    const recent = ltfCandles.slice(-6);
+    const sweptSup = recent.some((b) => b.low < nearSup && b.close > nearSup);
+    const sweptRes = recent.some((b) => b.high > nearRes && b.close < nearRes);
+    const distToZone = isLong ? Math.abs(price - nearSup) / atr : Math.abs(nearRes - price) / atr;
+    const c2 = (isLong && (sweptSup || distToZone <= 2.2)) || (!isLong && (sweptRes || distToZone <= 2.2));
+    if (c2) { passed++; reasoning.push(`Liquidity/Zone aligned: ${isLong ? (sweptSup ? 'sweep below support reclaimed' : 'near support demand zone') : (sweptRes ? 'sweep above resistance rejected' : 'near resistance supply zone')}.`); }
+    else reasoning.push('Price is mid-range away from major S/R or liquidity sweep.');
+
+    // 3. Entry Trigger (BOS/CHoCH, EMA pullback, or breakout-retest)
+    const last = ltfCandles[ltfCandles.length - 1];
+    const prev = ltfCandles[ltfCandles.length - 2];
+    const bosUp = last.close > Math.max(...ltfCandles.slice(-12, -1).map((b) => b.high));
+    const bosDn = last.close < Math.min(...ltfCandles.slice(-12, -1).map((b) => b.low));
+    const pullback = Math.abs(last.close - s.ema20) <= atr * 0.85 && (isLong ? last.close >= prev.close : last.close <= prev.close);
+    const c3 = isLong ? (bosUp || pullback) : (bosDn || pullback);
+    if (c3) { passed++; reasoning.push(`Entry trigger confirmed: ${(isLong ? bosUp : bosDn) ? 'BOS breakout candle close' : 'pullback bounce at EMA20'}.`); }
+    else reasoning.push('No confirmed BOS/CHoCH or pullback trigger on current close.');
+
+    // 4. Momentum & Volume (RSI anti-chase + MACD alignment + volume spike)
+    const rsiOk = isLong ? (s.rsi >= 30 && s.rsi <= 68) : (s.rsi >= 32 && s.rsi <= 70);
+    const macdOk = isLong ? s.macdHist >= 0 : s.macdHist <= 0;
+    const volSpike = ta.vol && ta.vol.avgVol > 0 ? (last.volume >= ta.vol.avgVol * 1.1) : false;
+    const c4 = rsiOk && (macdOk || volSpike);
+    if (c4) { passed++; reasoning.push(`Momentum/Volume aligned: RSI ${s.rsi.toFixed(1)}, MACD hist ${s.macdHist >= 0 ? '+' : ''}${s.macdHist.toFixed(Math.abs(s.macdHist) < 0.01 ? 5 : 2)}${volSpike ? ', volume expansion' : ''}.`); }
+    else reasoning.push(`Momentum/Volume caution: RSI ${s.rsi.toFixed(1)}, MACD misaligned or soft volume.`);
+
+    // 5. Volatility & Risk Check (ATR(14) SL buffer + minimum 1:2 R:R to TP2)
+    const entryMin = round(price - atr * 0.15);
+    const entryMax = round(price + atr * 0.15);
+    const entryMid = (entryMin + entryMax) / 2;
+    const rawSl = isLong ? Math.min(nearSup - atr * 0.45, entryMid - atr * 1.2) : Math.max(nearRes + atr * 0.45, entryMid + atr * 1.2);
+    const stopLoss = round(rawSl);
+    const risk = Math.max(price * 0.002, Math.abs(entryMid - stopLoss));
+    const tp1 = round(isLong ? entryMid + risk * 1.25 : entryMid - risk * 1.25);
+    const tp2 = round(isLong ? entryMid + risk * 2.25 : entryMid - risk * 2.25);
+    const tp3 = round(isLong ? entryMid + risk * 3.25 : entryMid - risk * 3.25);
+    const rr2 = risk > 0 ? Math.abs(tp2 - entryMid) / risk : 0;
+    const c5 = rr2 >= 2.0 && Number.isFinite(risk);
+    if (c5) { passed++; reasoning.push(`Risk check passed: ATR(14) buffer ${round(atr)} applied, R:R to TP2 is 1:${rr2.toFixed(1)}.`); }
+    else reasoning.push(`Risk check failed: R:R to TP2 (${rr2.toFixed(2)}) below 1:2 minimum.`);
+
+    // 6. Macro / Session Filter (Weekend low-liquidity / metals closed + CPI/FOMC/NFP)
+    const nowUtc = new Date();
+    const day = nowUtc.getUTCDay();
+    const hr = nowUtc.getUTCHours();
+    const isWeekend = (day === 5 && hr >= 22) || day === 6 || (day === 0 && hr < 22);
+    const isMetal = asset.symbol === 'XAU/USD' || asset.symbol === 'XAG/USD';
+    const highNews = (TV.data.market.events || []).filter((ev) => /high/i.test(ev.impact || '') && /(cpi|fomc|nfp|payroll|fed)/i.test(ev.title || ''));
+    const c6 = !(isWeekend && isMetal) && !isWeekend && highNews.length === 0;
+    if (c6) { passed++; reasoning.push('Macro/Session filter clear: liquid session, no active CPI/FOMC/NFP conflict flagged.'); }
+    else if (isWeekend && isMetal) reasoning.push('Session blocked: Precious metals market closed (weekend UTC).');
+    else if (isWeekend) reasoning.push('Session caution: Weekend crypto low-liquidity window (wider spread / fakeout risk).');
+    else reasoning.push(`Macro caution: High-impact event flagged (${highNews[0].title}).`);
+
+    const metalsClosed = isWeekend && isMetal;
+    const qualified = passed >= 4 && rr2 >= 2.0 && !metalsClosed;
+    const signal = qualified ? (isLong ? 'BUY' : 'SELL') : 'NO_TRADE';
+    const confidence = qualified ? Math.min(88, 50 + (passed - 3) * 11) : Math.max(15, passed * 11);
+
+    return {
+      asset: asset.symbol,
+      timeframe: tfNorm,
+      signal,
+      confidence_score: confidence,
+      confluence_passed: `${passed}/6`,
+      entry_zone: qualified ? { min: entryMin, max: entryMax } : { min: 0, max: 0 },
+      stop_loss: qualified ? stopLoss : 0,
+      take_profits: qualified ? { tp1, tp2, tp3 } : { tp1: 0, tp2: 0, tp3: 0 },
+      risk_reward_to_tp2: qualified ? `1:${rr2.toFixed(1)}` : '1:0.0',
+      market_bias: marketBias,
+      key_levels: { support: supports, resistance: resistances },
+      reasoning: qualified
+        ? reasoning
+        : [`NO_TRADE enforced (${passed}/6 confluence${metalsClosed ? ', metals market closed' : rr2 < 2.0 ? ', R:R < 1:2' : ''}).`, ...reasoning],
+      invalidation_note: qualified
+        ? `${isLong ? 'Candle close below' : 'Candle close above'} ${TV.data.formatPrice(stopLoss, dec)} cancels this ${signal} setup.`
+        : 'Wait until at least 4/6 confluence checks align with ≥ 1:2 R:R to TP2 in an active session.',
+      risk_warning: 'Not financial advice. Trade with proper position sizing.'
+    };
+  }
+
+  TV.ai = { generateReply, analyzeChartImage, buildSimpleTradeIdea, evaluateConfluenceSignal, resizeImageFile, openAnnotatedAnalysisModal };
 })(window.TV = window.TV || {});

@@ -12,6 +12,98 @@
   let workerInst = null;
   let workerSeq = 0;
 
+  // Chat Threads & History Switcher UI state
+  let thCollapsed = false;
+  let thMobOpen = false;
+  let thSearch = '';
+  let thFilter = 'ALL';
+  let thMenuId = null;
+  let thRenamingId = null;
+  let thDeleteId = null;
+  let thSearchTimer = null;
+  let thKeyHandler = null;
+  let thDocClick = null;
+
+  function activeMessages() {
+    if (TV.threads) {
+      const th = TV.threads.ensureActive();
+      return TV.threads.getMessages(th.id);
+    }
+    return TV.store.state.aiMessages;
+  }
+
+  function renderThreadsSidebarHtml() {
+    if (!TV.threads) return '';
+    const esc = TV.store.escapeHtml;
+    const activeId = TV.threads.getActiveId();
+    const groups = TV.threads.listGrouped(thSearch, thFilter);
+    const body = !groups.length
+      ? `<div class="empty-state" style="padding:18px 8px;font-size:11.5px">
+          <div style="margin-bottom:8px">No matching threads yet.</div>
+          <div class="stack" style="gap:4px">
+            <button type="button" class="btn btn-sm" data-th-quick="Analyze BTC/USDT trend and key support">Crypto: BTC setup</button>
+            <button type="button" class="btn btn-sm" data-th-quick="Analyze XAU/USD Gold 4H bias">Gold: XAU bias</button>
+            <button type="button" class="btn btn-sm" data-th-quick="Analyze XAG/USD Silver breakout levels">Silver: XAG levels</button>
+          </div>
+        </div>`
+      : groups.map((g) => `
+          <div class="ai-th-group-lbl">${g.label}</div>
+          ${g.items.map((t) => {
+            const isAct = t.id === activeId;
+            const isRen = thRenamingId === t.id;
+            const tags = (t.asset_tags || []).filter((x) => x !== 'GENERAL').slice(0, 2);
+            return `
+              <div class="ai-th-item ${isAct ? 'active' : ''}" data-th-open="${t.id}" tabindex="0" role="option" aria-selected="${isAct ? 'true' : 'false'}">
+                <div style="min-width:0;flex:1">
+                  ${isRen
+                    ? `<input type="text" class="input" data-th-ren-inp="${t.id}" value="${esc(t.title)}" style="padding:2px 5px;font-size:11.5px" maxlength="120" aria-label="Rename chat thread" />`
+                    : `<div class="ai-th-title">${t.is_pinned ? '📌 ' : ''}${esc(t.title)}</div>`}
+                  <div class="ai-th-meta">
+                    <span>${TV.threads.relativeTime(t.updated_at)}</span>
+                    ${tags.map((tg) => `<span class="ai-th-tag">${esc(tg)}</span>`).join('')}
+                  </div>
+                </div>
+                <button type="button" class="btn-icon" data-th-menu-btn="${t.id}" aria-label="Thread options" style="padding:2px 4px;font-size:13px">⋯</button>
+                ${thMenuId === t.id ? `
+                  <div class="ai-th-menu" role="menu">
+                    <button type="button" data-th-act="rename" data-th-id="${t.id}">Rename</button>
+                    <button type="button" data-th-act="pin" data-th-id="${t.id}">${t.is_pinned ? 'Unpin' : 'Pin'}</button>
+                    <button type="button" class="danger" data-th-act="delete" data-th-id="${t.id}">Delete</button>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        `).join('');
+
+    return `
+      <aside class="ai-threads-sb ${thMobOpen ? 'mob-open' : ''}" id="ai-threads-sb" aria-label="AI Chat History">
+        <div class="row-between" style="gap:6px">
+          <button type="button" class="btn btn-primary btn-sm" id="ai-th-new" style="flex:1" title="New Chat (Ctrl+Shift+O)">+ New Chat</button>
+          <button type="button" class="btn-icon" id="ai-th-close-btn" aria-label="Hide sidebar">✕</button>
+        </div>
+        <input type="search" id="ai-th-search" class="input" value="${esc(thSearch)}" placeholder="Search chats… (Ctrl+K)" aria-label="Search chat threads" style="padding:5px 8px;font-size:11.5px" />
+        <div class="row" style="gap:3px;flex-wrap:wrap" role="tablist" aria-label="Filter threads by asset category">
+          ${[['ALL', 'All'], ['CRYPTO', 'Crypto'], ['GOLD', 'Gold'], ['SILVER', 'Silver'], ['GENERAL', 'General']].map(([k, l]) => `<button type="button" class="chip ${thFilter === k ? 'active' : ''}" style="font-size:10px;padding:2px 6px" data-th-cat="${k}">${l}</button>`).join('')}
+        </div>
+        <div class="ai-th-scroll" id="ai-th-list" role="listbox" aria-label="Conversation threads">${body}</div>
+      </aside>
+      <div class="ai-th-backdrop ${thMobOpen ? 'mob-open' : ''}" id="ai-th-backdrop"></div>
+      ${thDeleteId ? `
+        <div class="ai-th-modal-bg" id="ai-th-del-bg" role="dialog" aria-modal="true" aria-label="Delete chat confirmation">
+          <div class="ai-th-modal stack" style="gap:12px">
+            <h3 style="margin:0;font-size:15px">Delete conversation?</h3>
+            <p class="text-secondary" style="margin:0;font-size:12.5px">This permanently deletes the thread and its message history.</p>
+            <div class="row" style="justify-content:flex-end;gap:8px">
+              <button type="button" class="btn btn-sm" id="ai-th-del-cancel">Cancel</button>
+              <button type="button" class="btn btn-bear btn-sm" id="ai-th-del-confirm">Delete</button>
+            </div>
+          </div>
+        </div>
+      ` : ''}
+    `;
+  }
+
   function cacheKeyFor(cardId, assetSym, p) {
     return `${cardId}__${assetSym}__${p.initialCapital}_${p.feesPct}_${p.slippagePct}_${p.stopLossPct}_${p.takeProfitPct}_${p.allocationPct}_${p.side}`;
   }
@@ -340,15 +432,23 @@
   }
 
   function render(container) {
-    seedWelcome();
+    if (TV.threads) {
+      TV.threads.ensureActive();
+      TV.threads.hydrateFromSupabase();
+    } else {
+      seedWelcome();
+    }
     const sym = TV.store.state.selectedSymbol;
     const tf = TV.store.state.timeframe;
     const asset = TV.data.getAsset(sym);
     const idea = TV.ai.buildSimpleTradeIdea(sym, tf);
     const ta = TV.ta.analyze(TV.data.getCandles(sym, tf));
     const s = ta.snapshot;
+    const activeDraft = TV.threads ? TV.threads.getDraft(TV.threads.getActiveId()) : '';
 
     container.innerHTML = `
+      <div class="ai-threads-shell ${thCollapsed ? 'collapsed' : ''}">
+      ${renderThreadsSidebarHtml()}
       <div class="ai-split-wrap ${btOpen ? 'bt-open' : ''}">
       <div class="stack">
         <!-- Free Simple Trade Idea Card -->
@@ -358,9 +458,12 @@
           <!-- Chat Column -->
           <section class="panel chat-window">
             <div class="panel-header">
-              <div>
-                <h2 class="panel-title">${TV.icon('bot', 16)} Free AI Market Copilot</h2>
-                <div class="panel-subtitle">Context: <strong>${sym}</strong> (${tf}) · <span class="mono">${TV.data.formatPrice(asset.price, asset.decimals)}</span> · ${asset.isLive ? '<span class="text-bull">● Live API</span>' : 'Simulated Demo'}</div>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn-icon" id="ai-th-toggle" title="Toggle Chat History Sidebar" aria-label="Toggle chat history">${TV.icon('menu', 16)}</button>
+                <div>
+                  <h2 class="panel-title">${TV.icon('bot', 16)} Free AI Market Copilot</h2>
+                  <div class="panel-subtitle">Context: <strong>${sym}</strong> (${tf}) · <span class="mono">${TV.data.formatPrice(asset.price, asset.decimals)}</span> · ${asset.isLive ? '<span class="text-bull">● Live API</span>' : 'Simulated Demo'}</div>
+                </div>
               </div>
               <div class="row">
                 <select id="ai-sym-select" class="select" style="width:auto;padding:5px 9px;font-size:12px" aria-label="Context symbol">
@@ -385,7 +488,7 @@
                 <button class="chip" data-prompt="How do I calculate 1% risk position size?">Risk Formula</button>
               </div>
               <form id="ai-form" class="row" style="flex-wrap:nowrap">
-                <input id="ai-input" class="input" placeholder="Ask about any chart, pattern, S/R level, or trade idea..." autocomplete="off" />
+                <input id="ai-input" class="input" value="${TV.store.escapeHtml(activeDraft)}" placeholder="Ask about any chart, pattern, S/R level, or trade idea..." autocomplete="off" />
                 <button type="submit" class="btn btn-primary">${TV.icon('send', 14)} Send</button>
               </form>
             </div>
@@ -406,6 +509,7 @@
                   <input type="file" id="ai-file-input" accept="image/*" style="display:none" />
                 </div>
                 <button class="btn btn-bull" id="ai-snap-live" style="width:100%">${TV.icon('candles', 14)} Analyze Live ${sym} Chart Free</button>
+                <button class="btn btn-primary" id="ai-confluence-json" style="width:100%">${TV.icon('shield', 14)} Run 6-Check Confluence JSON</button>
                 <div id="ai-scan-status" class="banner banner-info" style="display:none;font-size:12px"></div>
               </div>
             </section>
@@ -436,6 +540,7 @@
         </div>
       </div>
       ${renderWorkspacePanel()}
+      </div>
       </div>
     `;
 
@@ -573,10 +678,158 @@
       render(container);
     };
     container.querySelector('#ai-clear-btn').onclick = () => {
+      if (TV.threads) {
+        TV.threads.createThread({ title: 'New Chat' });
+        render(container);
+        return;
+      }
       TV.store.state.aiMessages = [];
       seedWelcome();
       renderMessages(container);
     };
+
+    // Save unsent composer draft strictly per active thread
+    const compInput = container.querySelector('#ai-input');
+    if (compInput && TV.threads) {
+      compInput.oninput = (e) => TV.threads.setDraft(TV.threads.getActiveId(), e.target.value);
+    }
+
+    // Wire Chat Threads Sidebar, Drawer, Search, Shortcuts, Inline Rename & Delete Modal
+    const wireThreads = () => {
+      if (!TV.threads) return;
+      const tog = container.querySelector('#ai-th-toggle');
+      if (tog) tog.onclick = () => {
+        if (window.innerWidth <= 1024) thMobOpen = !thMobOpen;
+        else thCollapsed = !thCollapsed;
+        render(container);
+      };
+      const clsBtn = container.querySelector('#ai-th-close-btn');
+      if (clsBtn) clsBtn.onclick = () => {
+        if (window.innerWidth <= 1024) thMobOpen = false;
+        else thCollapsed = true;
+        render(container);
+      };
+      const bd = container.querySelector('#ai-th-backdrop');
+      if (bd) bd.onclick = () => { thMobOpen = false; render(container); };
+      const newBtn = container.querySelector('#ai-th-new');
+      if (newBtn) newBtn.onclick = () => {
+        TV.threads.createThread({ title: 'New Chat' });
+        thMenuId = null; thRenamingId = null; thMobOpen = false;
+        render(container);
+        container.querySelector('#ai-input')?.focus();
+      };
+      const srch = container.querySelector('#ai-th-search');
+      if (srch) {
+        srch.oninput = (e) => {
+          const val = e.target.value;
+          if (thSearchTimer) clearTimeout(thSearchTimer);
+          thSearchTimer = setTimeout(() => {
+            thSearch = val;
+            render(container);
+            const nextS = container.querySelector('#ai-th-search');
+            if (nextS) { nextS.focus(); nextS.setSelectionRange(thSearch.length, thSearch.length); }
+          }, 280);
+        };
+      }
+      container.querySelectorAll('[data-th-cat]').forEach((b) => {
+        b.onclick = () => { thFilter = b.dataset.thCat; render(container); };
+      });
+      container.querySelectorAll('[data-th-quick]').forEach((b) => {
+        b.onclick = () => {
+          TV.threads.createThread({ title: 'New Chat' });
+          sendUserQuery(container, b.dataset.thQuick);
+          render(container);
+        };
+      });
+      container.querySelectorAll('[data-th-open]').forEach((el) => {
+        el.onclick = (e) => {
+          if (e.target.closest('[data-th-menu-btn]') || e.target.closest('.ai-th-menu') || e.target.closest('[data-th-ren-inp]')) return;
+          TV.threads.selectThread(el.dataset.thOpen);
+          thMenuId = null; thMobOpen = false;
+          render(container);
+        };
+        el.onkeydown = (e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); el.nextElementSibling?.focus(); }
+          if (e.key === 'ArrowUp') { e.preventDefault(); el.previousElementSibling?.focus(); }
+          if (e.key === 'Enter' && !e.target.matches('input')) { TV.threads.selectThread(el.dataset.thOpen); render(container); }
+        };
+      });
+      container.querySelectorAll('[data-th-menu-btn]').forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          thMenuId = thMenuId === b.dataset.thMenuBtn ? null : b.dataset.thMenuBtn;
+          render(container);
+        };
+      });
+      container.querySelectorAll('[data-th-act]').forEach((b) => {
+        b.onclick = async (e) => {
+          e.stopPropagation();
+          const id = b.dataset.thId, act = b.dataset.thAct;
+          thMenuId = null;
+          if (act === 'rename') {
+            thRenamingId = id; render(container);
+            const ri = container.querySelector(`[data-th-ren-inp="${id}"]`);
+            if (ri) { ri.focus(); ri.select(); }
+          } else if (act === 'pin') {
+            await TV.threads.togglePin(id, () => render(container));
+            render(container);
+          } else if (act === 'delete') {
+            thDeleteId = id; render(container);
+            container.querySelector('#ai-th-del-cancel')?.focus();
+          }
+        };
+      });
+      container.querySelectorAll('[data-th-ren-inp]').forEach((inp) => {
+        inp.onkeydown = async (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            await TV.threads.renameThread(inp.dataset.thRenInp, inp.value, () => render(container));
+            thRenamingId = null; render(container);
+          } else if (e.key === 'Escape') {
+            thRenamingId = null; render(container);
+          }
+        };
+        inp.onblur = async () => {
+          if (!thRenamingId) return;
+          await TV.threads.renameThread(inp.dataset.thRenInp, inp.value, () => render(container));
+          thRenamingId = null; render(container);
+        };
+      });
+      const dc = container.querySelector('#ai-th-del-cancel');
+      if (dc) dc.onclick = () => { thDeleteId = null; render(container); };
+      const df = container.querySelector('#ai-th-del-confirm');
+      if (df) df.onclick = async () => {
+        const delId = thDeleteId; thDeleteId = null;
+        await TV.threads.deleteThread(delId, () => render(container));
+        TV.store.toast('Conversation deleted', 'info');
+        render(container);
+      };
+      if (thDocClick) document.removeEventListener('click', thDocClick);
+      thDocClick = (e) => {
+        if (thMenuId && !e.target.closest('.ai-th-menu') && !e.target.closest('[data-th-menu-btn]')) {
+          thMenuId = null; render(container);
+        }
+      };
+      document.addEventListener('click', thDocClick);
+      if (thKeyHandler) document.removeEventListener('keydown', thKeyHandler);
+      thKeyHandler = (e) => {
+        if (TV.store.state.route !== 'assistant') return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          if (thCollapsed) { thCollapsed = false; render(container); }
+          container.querySelector('#ai-th-search')?.focus();
+        } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
+          e.preventDefault();
+          TV.threads.createThread({ title: 'New Chat' });
+          render(container);
+          container.querySelector('#ai-input')?.focus();
+        } else if (e.key === 'Escape' && (thDeleteId || thMobOpen)) {
+          thDeleteId = null; thMobOpen = false; render(container);
+        }
+      };
+      document.addEventListener('keydown', thKeyHandler);
+    };
+    wireThreads();
 
     container.querySelectorAll('[data-prompt]').forEach((b) => {
       b.onclick = () => sendUserQuery(container, b.dataset.prompt);
@@ -588,6 +841,7 @@
       const txt = inp.value.trim();
       if (!txt) return;
       inp.value = '';
+      if (TV.threads) TV.threads.setDraft(TV.threads.getActiveId(), '');
       sendUserQuery(container, txt);
     };
 
@@ -622,6 +876,44 @@
     };
     document.addEventListener('paste', window._tvPasteHandler);
 
+    // Run 6-Check Institutional Confluence Analyst (strict 4/6 gate, valid JSON output)
+    const confBtn = container.querySelector('#ai-confluence-json');
+    if (confBtn) {
+      confBtn.onclick = () => {
+        const payload = TV.ai.evaluateConfluenceSignal(sym, tf);
+        const pretty = JSON.stringify(payload, null, 2);
+        const badgeCls = payload.signal === 'BUY' ? 'badge-bull' : payload.signal === 'SELL' ? 'badge-bear' : 'badge-warn';
+        const originId = TV.threads ? TV.threads.ensureActive().id : null;
+        window._npLastConfJson = pretty;
+        const userMsg = { role: 'user', text: `Run NexoPulse 6-Check Confluence JSON for ${sym} (${tf})` };
+        const aiMsg = {
+          role: 'ai',
+          title: `NexoPulse Confluence Verdict — ${payload.asset} (${payload.timeframe})`,
+          html: `
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <span class="badge ${badgeCls}" style="font-size:12px;padding:3px 9px"><strong>${payload.signal}</strong></span>
+              <span class="badge badge-info">Confluence: ${payload.confluence_passed}</span>
+              <span class="badge badge-neutral">R:R (TP2): ${payload.risk_reward_to_tp2}</span>
+              <span class="badge badge-neutral">Bias: ${payload.market_bias}</span>
+            </div>
+            <pre style="margin:0;padding:10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border-subtle);overflow-x:auto;font-size:11px;line-height:1.45">${TV.store.escapeHtml(pretty)}</pre>
+            <div class="row" style="gap:6px;margin-top:8px">
+              <button type="button" class="btn btn-sm" onclick="navigator.clipboard?.writeText(window._npLastConfJson||'').then(()=>window.TV.store.toast('Copied JSON payload','bull'))">Copy JSON</button>
+              ${payload.signal !== 'NO_TRADE' ? `<button type="button" class="btn btn-sm btn-primary" onclick="window.TV.store.state.selectedSymbol='${payload.asset}';window.TV.store.state.strategyLevels={entry:${payload.entry_zone.max},stopLoss:${payload.stop_loss},tp1:${payload.take_profits.tp1},tp2:${payload.take_profits.tp2},tp3:${payload.take_profits.tp3}};window.TV.app.navigate('charts')">Plot Levels on Chart</button>` : ''}
+            </div>`,
+          disclaimer: payload.risk_warning
+        };
+        if (TV.threads && originId) {
+          TV.threads.appendMessage(originId, userMsg, { symbol: sym, timeframe: tf });
+          TV.threads.appendMessage(originId, aiMsg, { symbol: sym, timeframe: tf, signal: payload.signal });
+          if (TV.threads.getActiveId() === originId) render(container);
+        } else {
+          TV.store.state.aiMessages.push(userMsg, aiMsg);
+          renderMessages(container);
+        }
+      };
+    }
+
     // Analyze Live Chart Free button
     container.querySelector('#ai-snap-live').onclick = async () => {
       const status = container.querySelector('#ai-scan-status');
@@ -639,11 +931,11 @@
       const url = TV.chart.renderAnalysisChart(off, freshIdea);
       holder.remove();
 
-      TV.store.state.aiMessages.push({ role: 'user', text: `Generate AI Technical Analysis chart for ${sym} (${tf})` });
-      renderMessages(container);
+      const originId = TV.threads ? TV.threads.ensureActive().id : null;
+      const uMsg = { role: 'user', text: `Generate AI Technical Analysis chart for ${sym} (${tf})` };
       const liveRes = TV.ai.generateReply(`Analyze ${sym} scenario`, sym, tf);
       const fmtPct = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
-      TV.store.state.aiMessages.push({
+      const aMsg = {
         role: 'ai',
         title: `AI Technical Analysis Chart — ${sym} (${tf})`,
         html: `<img src="${url}" style="width:100%;max-width:680px;height:auto;border-radius:8px;border:1px solid var(--border-default);margin-bottom:10px;display:block" alt="AI Annotated Technical Analysis Chart for ${sym}" />` +
@@ -658,17 +950,34 @@
               '<hr style="border:none;border-top:1px solid var(--border-subtle);margin:10px 0"/>' +
               liveRes.html,
         disclaimer: 'Manual decisions only — NexoPulse never executes trades automatically.'
-      });
+      };
       status.style.display = 'none';
-      renderMessages(container);
+      if (TV.threads && originId) {
+        TV.threads.appendMessage(originId, uMsg, { symbol: sym, timeframe: tf });
+        TV.threads.appendMessage(originId, aMsg, { symbol: sym, timeframe: tf });
+        if (TV.threads.getActiveId() === originId) render(container);
+      } else {
+        TV.store.state.aiMessages.push(uMsg, aMsg);
+        renderMessages(container);
+      }
     };
   }
 
   function sendUserQuery(container, text) {
-    TV.store.state.aiMessages.push({ role: 'user', text });
-    const reply = TV.ai.generateReply(text, TV.store.state.selectedSymbol, TV.store.state.timeframe);
-    TV.store.state.aiMessages.push({ role: 'ai', ...reply });
-    renderMessages(container);
+    const originId = TV.threads ? TV.threads.ensureActive().id : null;
+    const sym = TV.store.state.selectedSymbol;
+    const tf = TV.store.state.timeframe;
+    const reply = TV.ai.generateReply(text, sym, tf);
+    if (TV.threads && originId) {
+      TV.threads.appendMessage(originId, { role: 'user', text }, { symbol: sym, timeframe: tf });
+      TV.threads.appendMessage(originId, { role: 'ai', ...reply }, { symbol: sym, timeframe: tf });
+      // Strictly never bleed into a different active thread
+      if (TV.threads.getActiveId() === originId) render(container);
+    } else {
+      TV.store.state.aiMessages.push({ role: 'user', text });
+      TV.store.state.aiMessages.push({ role: 'ai', ...reply });
+      renderMessages(container);
+    }
   }
 
   async function handleImageFile(container, file) {
@@ -678,13 +987,26 @@
     }
     const status = container.querySelector('#ai-scan-status');
     if (status) { status.style.display = 'flex'; status.textContent = 'Resizing & scanning uploaded chart…'; }
+    const originId = TV.threads ? TV.threads.ensureActive().id : null;
     try {
       const dataUrl = await TV.ai.resizeImageFile(file, 1280);
-      TV.store.state.aiMessages.push({ role: 'user', text: `Uploaded chart: ${file.name || 'pasted-chart.png'}`, img: dataUrl });
-      renderMessages(container);
+      const uMsg = { role: 'user', text: `Uploaded chart: ${file.name || 'pasted-chart.png'}`, img: dataUrl };
+      if (TV.threads && originId) {
+        TV.threads.appendMessage(originId, uMsg);
+        if (TV.threads.getActiveId() === originId) renderMessages(container);
+      } else {
+        TV.store.state.aiMessages.push(uMsg);
+        renderMessages(container);
+      }
       const result = await TV.ai.analyzeChartImage(dataUrl, file.name || 'pasted-chart.png');
-      TV.store.state.aiMessages.push({ role: 'ai', ...result });
-      renderMessages(container);
+      const aMsg = { role: 'ai', ...result };
+      if (TV.threads && originId) {
+        TV.threads.appendMessage(originId, aMsg);
+        if (TV.threads.getActiveId() === originId) render(container);
+      } else {
+        TV.store.state.aiMessages.push(aMsg);
+        renderMessages(container);
+      }
     } finally {
       if (status) status.style.display = 'none';
     }
@@ -694,7 +1016,7 @@
     const el = container.querySelector('#ai-messages');
     if (!el) return;
     const esc = TV.store.escapeHtml;
-    el.innerHTML = TV.store.state.aiMessages.map((m, idx) => {
+    el.innerHTML = activeMessages().map((m, idx) => {
       if (m.role === 'user') {
         return `<div class="msg msg-user"><div>${esc(m.text)}</div>${m.img ? `<img src="${m.img}" class="msg-img-thumb" alt="Uploaded trading chart" />` : ''}</div>`;
       }
@@ -735,6 +1057,9 @@
       document.removeEventListener('paste', window._tvPasteHandler);
       window._tvPasteHandler = null;
     }
+    if (thKeyHandler) { document.removeEventListener('keydown', thKeyHandler); thKeyHandler = null; }
+    if (thDocClick) { document.removeEventListener('click', thDocClick); thDocClick = null; }
+    if (thSearchTimer) { clearTimeout(thSearchTimer); thSearchTimer = null; }
   }
 
   TV.views = TV.views || {};

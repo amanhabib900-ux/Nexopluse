@@ -1,10 +1,33 @@
 /* NexoPulse – View 15: Learning for Beginners (Interactive Candlestick & Chart Pattern Library + Quiz) */
 (function (TV) {
   const LEARNED_KEY = 'np_beginner_learned';
+  const QUIZ_DONE_KEY = 'np_beginner_quizzes';
+  const EX_DONE_KEY = 'np_beginner_exercises';
+  let academyView = 'home'; // 'home' | 'patterns' | 'cat:<id>'
+  let activeLessonId = null;
+  let lessonQuizPicked = null;
+  let pracCharts = [];
   let tab = 'all'; // 'all' | 'candles' | 'charts' | 'learned'
   let biasFilter = 'all'; // 'all' | 'bullish' | 'bearish' | 'neutral'
   let searchQ = '';
   let quizState = null; // { targetId, options, answered, correct, score, total }
+
+  function loadArr(key) {
+    try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { return []; }
+  }
+  function saveArr(key, arr) {
+    try { localStorage.setItem(key, JSON.stringify(arr)); } catch (_) {}
+  }
+  function toggleArr(key, id) {
+    const list = loadArr(key);
+    const i = list.indexOf(id);
+    if (i >= 0) list.splice(i, 1); else list.push(id);
+    saveArr(key, list);
+  }
+  function destroyPracCharts() {
+    pracCharts.forEach((ch) => { try { ch && ch.destroy && ch.destroy(); } catch (_) {} });
+    pracCharts = [];
+  }
 
   function loadLearned() {
     try { return JSON.parse(localStorage.getItem(LEARNED_KEY) || '[]'); } catch (_) { return []; }
@@ -202,11 +225,402 @@
   }
 
   function render(container) {
-    const learned = loadLearned();
-    const total = PATTERNS.length;
-    const pct = Math.round((learned.length / total) * 100);
-    const q = searchQ.trim().toLowerCase();
+    destroyPracCharts();
     const esc = TV.store.escapeHtml;
+    const learned = loadLearned();
+    const cur = TV.curriculum || { CATEGORIES: [], LESSONS: [], EXERCISES: [], diagramSvg: () => '' };
+    const totalAll = PATTERNS.length + cur.LESSONS.length;
+    const completedAll = learned.length;
+    const pctAll = totalAll ? Math.round((completedAll / totalAll) * 100) : 0;
+    const qzDone = loadArr(QUIZ_DONE_KEY);
+    const exDone = loadArr(EX_DONE_KEY);
+    const q = searchQ.trim().toLowerCase();
+
+    // 1. Dedicated Detailed Lesson Page
+    if (activeLessonId) {
+      const idx = cur.LESSONS.findIndex((l) => l.id === activeLessonId);
+      const lesson = cur.LESSONS[idx];
+      if (!lesson) { activeLessonId = null; return render(container); }
+      const cat = cur.CATEGORIES.find((c) => c.id === lesson.catId) || { label: 'Lesson', color: '#3b82f6', icon: '📘' };
+      const prevL = idx > 0 ? cur.LESSONS[idx - 1] : null;
+      const nextL = idx < cur.LESSONS.length - 1 ? cur.LESSONS[idx + 1] : null;
+      const isDone = learned.includes(lesson.id);
+      const qPassed = qzDone.includes(lesson.id);
+      const qz = lesson.quiz;
+      const answered = lessonQuizPicked !== null;
+      const isRight = answered && lessonQuizPicked === qz.ans;
+
+      container.innerHTML = `
+        <div class="stack bg-lesson-page">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm" id="ls-back">← Back to ${esc(cat.label)}</button>
+              <button type="button" class="btn btn-sm" id="ls-home">Academy Home</button>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-primary" id="ls-ai-help">${TV.icon('bot', 13)} AI Learning Assistant</button>
+              <button type="button" class="btn btn-sm ${isDone ? 'btn-bull' : ''}" id="ls-toggle-done">${TV.icon('check', 13)} ${isDone ? 'Completed' : 'Mark Complete'}</button>
+            </div>
+          </div>
+
+          <section class="panel" style="border-top:4px solid ${cat.color}">
+            <div class="panel-body stack" style="gap:16px">
+              <div>
+                <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px">
+                  <span class="badge" style="background:${cat.color}22;color:${cat.color}">${cat.icon} ${esc(cat.label)}</span>
+                  <span class="badge ${lesson.level === 'Beginner' ? 'badge-bull' : 'badge-info'}">${esc(lesson.level)}</span>
+                  <span class="badge badge-neutral">⏱ ${lesson.readMin} min read</span>
+                  ${qPassed ? '<span class="badge badge-bull">✓ Quiz Passed</span>' : ''}
+                </div>
+                <h2 style="margin:0;font-size:22px">${esc(lesson.title)}</h2>
+              </div>
+
+              <div class="bg-diagram-box">${cur.diagramSvg(lesson.svgKind, cat.color)}</div>
+
+              <div class="bg-lesson-blocks">
+                <div class="bg-info-card">
+                  <h4>Simple Explanation</h4>
+                  <p>${esc(lesson.def)}</p>
+                </div>
+                <div class="bg-info-card">
+                  <h4>Real-World Example</h4>
+                  <p>${esc(lesson.example)}</p>
+                </div>
+              </div>
+
+              <div class="grid-3" style="gap:12px">
+                <div class="bg-list-card good">
+                  <h4>✅ Advantages</h4>
+                  <ul>${lesson.pros.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+                </div>
+                <div class="bg-list-card warn">
+                  <h4>⚠️ Disadvantages</h4>
+                  <ul>${lesson.cons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+                </div>
+                <div class="bg-list-card bad">
+                  <h4>❌ Common Mistakes</h4>
+                  <ul>${lesson.mistakes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+                </div>
+              </div>
+
+              <div class="banner banner-info" style="flex-wrap:wrap;gap:10px;justify-content:space-between">
+                <div><strong>🧪 Practice Exercise:</strong> ${esc(lesson.exercise)}</div>
+                <button type="button" class="btn btn-sm btn-primary" id="ls-open-prac">Open Live Charts →</button>
+              </div>
+
+              <!-- Interactive Quiz after every topic -->
+              <section class="bg-quiz-card">
+                <div class="row-between" style="margin-bottom:8px">
+                  <strong>Quick Topic Quiz</strong>
+                  <span class="badge badge-neutral">1 Question</span>
+                </div>
+                <p style="margin:0 0 10px;font-weight:600;font-size:13.5px">${esc(qz.q)}</p>
+                <div class="grid-2" style="gap:8px">
+                  ${qz.opts.map((opt, oi) => {
+                    let cls = 'btn';
+                    if (answered) {
+                      if (oi === qz.ans) cls = 'btn btn-bull';
+                      else if (oi === lessonQuizPicked) cls = 'btn btn-bear';
+                    }
+                    return `<button type="button" class="${cls}" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:9px 12px" data-ls-qopt="${oi}" ${answered ? 'disabled' : ''}>${esc(opt)}</button>`;
+                  }).join('')}
+                </div>
+                ${answered ? `<div class="banner ${isRight ? 'banner-bull' : 'banner-bear'}" style="margin-top:10px;font-size:12.5px"><span><strong>${isRight ? 'Correct!' : 'Not quite.'}</strong> ${esc(qz.explain)}</span></div>` : ''}
+              </section>
+
+              <div class="banner banner-warn" style="font-size:11.5px">
+                ${TV.icon('shield', 14)}
+                <span><strong>Risk Disclaimer:</strong> Educational material only. NexoPulse never promises guaranteed profits or provides personalized buy/sell signals. Trading carries real risk of financial loss.</span>
+              </div>
+
+              <div class="row-between" style="gap:10px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border-subtle)">
+                ${prevL ? `<button type="button" class="btn btn-sm" id="ls-prev">← ${esc(prevL.title)}</button>` : '<span></span>'}
+                ${nextL ? `<button type="button" class="btn btn-primary btn-sm" id="ls-next">${esc(nextL.title)} →</button>` : `<button type="button" class="btn btn-bull btn-sm" id="ls-finish">Finish Academy Home ✓</button>`}
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+
+      container.querySelector('#ls-back').onclick = () => { activeLessonId = null; lessonQuizPicked = null; academyView = 'cat:' + lesson.catId; render(container); };
+      container.querySelector('#ls-home').onclick = () => { activeLessonId = null; lessonQuizPicked = null; academyView = 'home'; render(container); };
+      container.querySelector('#ls-ai-help').onclick = () => openLearningAssistant({
+        title: lesson.title,
+        def: lesson.def,
+        example: lesson.example,
+        mistake: lesson.mistakes[0] || '',
+        category: cat.label
+      });
+      container.querySelector('#ls-toggle-done').onclick = () => { toggleLearned(lesson.id); render(container); };
+      container.querySelector('#ls-open-prac').onclick = () => TV.app.navigate('charts');
+      container.querySelectorAll('[data-ls-qopt]').forEach((b) => {
+        b.onclick = () => {
+          const picked = Number(b.dataset.lsQopt);
+          lessonQuizPicked = picked;
+          if (picked === qz.ans) {
+            if (!loadArr(QUIZ_DONE_KEY).includes(lesson.id)) toggleArr(QUIZ_DONE_KEY, lesson.id);
+            if (!loadLearned().includes(lesson.id)) toggleLearned(lesson.id);
+          }
+          render(container);
+        };
+      });
+      const pb = container.querySelector('#ls-prev'); if (pb) pb.onclick = () => { activeLessonId = prevL.id; lessonQuizPicked = null; render(container); window.scrollTo(0, 0); };
+      const nb = container.querySelector('#ls-next'); if (nb) nb.onclick = () => { activeLessonId = nextL.id; lessonQuizPicked = null; render(container); window.scrollTo(0, 0); };
+      const fb = container.querySelector('#ls-finish'); if (fb) fb.onclick = () => { activeLessonId = null; lessonQuizPicked = null; academyView = 'home'; render(container); };
+      return;
+    }
+
+    // 2. Practical Learning Lab (Live BTC, Gold & Forex Charts + Beginner Exercises)
+    if (academyView === 'cat:practical') {
+      const doneCount = exDone.length;
+      container.innerHTML = `
+        <div class="stack">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn btn-sm" id="pr-home">← Back to Academy</button>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-primary" id="pr-ai-help">${TV.icon('bot', 13)} AI Learning Assistant</button>
+              <span class="badge badge-bull">Exercises Completed: ${doneCount} / ${cur.EXERCISES.length}</span>
+            </div>
+          </div>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">🧪 Practical Learning Lab — Real Charts &amp; Exercises</h2>
+                <div class="panel-subtitle">Compare live structure on Bitcoin (BTC/USDT), Gold (XAU/USD), and Forex (EUR/USD)</div>
+              </div>
+            </div>
+            <div class="panel-body bg-prac-charts">
+              <div class="bg-prac-chart-card">
+                <div class="row-between" style="padding:8px 10px;border-bottom:1px solid var(--border-subtle)"><strong>BTC/USDT (Crypto · 1H)</strong><button type="button" class="btn btn-sm" data-nav-sym="BTC/USDT">Full Chart</button></div>
+                <div class="chart-stage" style="border:none;border-radius:0"><canvas id="bg-ch-btc"></canvas></div>
+              </div>
+              <div class="bg-prac-chart-card">
+                <div class="row-between" style="padding:8px 10px;border-bottom:1px solid var(--border-subtle)"><strong>XAU/USD (Gold · 1H)</strong><button type="button" class="btn btn-sm" data-nav-sym="XAU/USD">Full Chart</button></div>
+                <div class="chart-stage" style="border:none;border-radius:0"><canvas id="bg-ch-xau"></canvas></div>
+              </div>
+              <div class="bg-prac-chart-card">
+                <div class="row-between" style="padding:8px 10px;border-bottom:1px solid var(--border-subtle)"><strong>EUR/USD (Forex · 1H)</strong><button type="button" class="btn btn-sm" data-nav-sym="EUR/USD">Full Chart</button></div>
+                <div class="chart-stage" style="border:none;border-radius:0"><canvas id="bg-ch-eur"></canvas></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header"><h3 class="panel-title">Beginner Practice Exercises Checklist</h3></div>
+            <div class="panel-body grid-2" style="gap:10px">
+              ${cur.EXERCISES.map((ex) => {
+                const ok = exDone.includes(ex.id);
+                return `
+                  <div class="bg-ex-card ${ok ? 'done' : ''}">
+                    <div class="row-between" style="gap:8px;align-items:flex-start">
+                      <label class="row" style="gap:8px;cursor:pointer;font-weight:700;font-size:13px">
+                        <input type="checkbox" data-ex-chk="${ex.id}" ${ok ? 'checked' : ''} />
+                        <span>${esc(ex.title)}</span>
+                      </label>
+                      <button type="button" class="btn btn-sm" data-ex-go="${ex.route}">Open →</button>
+                    </div>
+                    <p class="text-secondary" style="margin:6px 0 0 22px;font-size:12px">${esc(ex.desc)}</p>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+          <div class="banner banner-warn" style="font-size:11.5px">${TV.icon('shield', 14)}<span><strong>Educational Use Only:</strong> Practice safely with Demo funds. No guaranteed profits or personalized signals.</span></div>
+        </div>
+      `;
+      container.querySelector('#pr-home').onclick = () => { destroyPracCharts(); academyView = 'home'; render(container); };
+      container.querySelector('#pr-ai-help').onclick = () => openLearningAssistant({
+        title: 'Practical Learning (BTC, Gold & Forex)',
+        def: 'Practice spotting simple trend direction, support floors, resistance ceilings, and volume on real charts using Demo mode.',
+        example: 'On any chart, first ask: Is price making higher highs or lower lows? If it looks messy, simply say not clearly visible.',
+        mistake: 'Guessing a direction when a chart looks flat or confusing.',
+        category: 'Practical Learning'
+      });
+      container.querySelectorAll('[data-nav-sym]').forEach((b) => { b.onclick = () => { TV.store.state.selectedSymbol = b.dataset.navSym; TV.app.navigate('charts'); }; });
+      container.querySelectorAll('[data-ex-chk]').forEach((cb) => { cb.onchange = () => { toggleArr(EX_DONE_KEY, cb.dataset.exChk); render(container); }; });
+      container.querySelectorAll('[data-ex-go]').forEach((b) => { b.onclick = () => TV.app.navigate(b.dataset.exGo); });
+      if (TV.chart && TV.chart.createChart) {
+        [['#bg-ch-btc', 'BTC/USDT'], ['#bg-ch-xau', 'XAU/USD'], ['#bg-ch-eur', 'EUR/USD']].forEach(([sel, sym]) => {
+          const cv = container.querySelector(sel);
+          if (cv) pracCharts.push(TV.chart.createChart(cv, { symbol: sym, timeframe: '1H', height: 220, visibleCount: 48, showIndicatorControls: false, showDrawToolbar: false, overlays: { ema20: true, volume: false } }));
+        });
+      }
+      return;
+    }
+
+    // 3. Category Lesson List View
+    if (academyView.startsWith('cat:')) {
+      const cid = academyView.slice(4);
+      const cat = cur.CATEGORIES.find((c) => c.id === cid);
+      const list = cur.LESSONS.filter((l) => l.catId === cid && (!q || (l.title + ' ' + l.def).toLowerCase().includes(q)));
+      if (!cat) { academyView = 'home'; return render(container); }
+      const catDone = cur.LESSONS.filter((l) => l.catId === cid && learned.includes(l.id)).length;
+      const catTot = cur.LESSONS.filter((l) => l.catId === cid).length;
+
+      container.innerHTML = `
+        <div class="stack">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn btn-sm" id="ct-home">← All Learning Categories</button>
+            <input id="bg-search" class="input" type="search" value="${esc(searchQ)}" placeholder="Search in ${esc(cat.label)}…" style="width:240px;padding:6px 10px;font-size:12px" />
+          </div>
+          <section class="panel" style="border-top:4px solid ${cat.color}">
+            <div class="panel-body row-between" style="flex-wrap:wrap;gap:12px">
+              <div>
+                <div class="row" style="gap:6px;margin-bottom:4px">
+                  <span style="font-size:20px">${cat.icon}</span>
+                  <h2 style="margin:0;font-size:20px">${esc(cat.label)}</h2>
+                  <span class="badge badge-info">${esc(cat.level)}</span>
+                </div>
+                <p class="text-secondary" style="margin:0;font-size:13px">${esc(cat.desc)}</p>
+              </div>
+              <div style="min-width:170px">
+                <div class="row-between" style="font-size:11.5px;margin-bottom:4px"><span>Progress</span><strong class="mono">${catDone}/${catTot}</strong></div>
+                <div class="progress-track"><div class="progress-fill" style="width:${catTot ? Math.round((catDone / catTot) * 100) : 0}%"></div></div>
+              </div>
+            </div>
+          </section>
+          <div class="bg-topic-grid">
+            ${list.length ? list.map((l) => {
+              const done = learned.includes(l.id);
+              const qp = qzDone.includes(l.id);
+              return `
+                <article class="panel bg-topic-card" data-open-lesson="${l.id}">
+                  <div class="bg-topic-svg">${cur.diagramSvg(l.svgKind, cat.color)}</div>
+                  <div class="row-between" style="gap:6px">
+                    <span class="badge ${l.level === 'Beginner' ? 'badge-bull' : 'badge-info'}" style="font-size:9.5px">${esc(l.level)}</span>
+                    <span class="text-muted" style="font-size:10.5px">${done ? '✅ Done' : qp ? '✓ Quiz' : '⏱ ' + l.readMin + 'm'}</span>
+                  </div>
+                  <h3 style="margin:0;font-size:14.5px">${esc(l.title)}</h3>
+                  <p class="text-secondary" style="margin:0;font-size:12px;line-height:1.45;flex:1">${esc(l.def.slice(0, 118))}${l.def.length > 118 ? '…' : ''}</p>
+                  <div class="row-between" style="font-size:11.5px;color:${cat.color};font-weight:700;padding-top:6px;border-top:1px solid var(--border-subtle)">
+                    <span>Open Full Lesson &amp; Quiz</span><span>→</span>
+                  </div>
+                </article>
+              `;
+            }).join('') : '<div class="empty-state panel">No lessons match your search.</div>'}
+          </div>
+        </div>
+      `;
+      container.querySelector('#ct-home').onclick = () => { academyView = 'home'; searchQ = ''; render(container); };
+      const si = container.querySelector('#bg-search');
+      si.oninput = () => { searchQ = si.value; render(container); const n = container.querySelector('#bg-search'); if (n) { n.focus(); n.setSelectionRange(searchQ.length, searchQ.length); } };
+      container.querySelectorAll('[data-open-lesson]').forEach((c) => { c.onclick = () => { activeLessonId = c.dataset.openLesson; lessonQuizPicked = null; render(container); window.scrollTo(0, 0); }; });
+      return;
+    }
+
+    // 4. Academy Home View (Hero + Progress + Search + 9 Category Cards)
+    if (academyView === 'home') {
+      const searchLessons = q ? cur.LESSONS.filter((l) => (l.title + ' ' + l.def + ' ' + l.example).toLowerCase().includes(q)) : [];
+      const searchPats = q ? PATTERNS.filter((p) => (p.name + ' ' + p.kind + ' ' + p.def).toLowerCase().includes(q)) : [];
+      const patDone = PATTERNS.filter((p) => learned.includes(p.id)).length;
+
+      container.innerHTML = `
+        <div class="stack">
+          <section class="panel" style="background:linear-gradient(120deg, rgba(16,185,129,0.11), rgba(59,130,246,0.09) 55%, var(--bg-panel))">
+            <div class="panel-body row-between" style="gap:16px;flex-wrap:wrap">
+              <div style="max-width:620px">
+                <div class="row" style="gap:8px;margin-bottom:6px;flex-wrap:wrap">
+                  <span class="badge badge-bull">BEGINNER → INTERMEDIATE</span>
+                  <span class="badge badge-info">${totalAll} LESSONS &amp; PATTERNS</span>
+                </div>
+                <h2 style="margin:0;font-size:21px">${TV.icon('book', 19)} NexoPulse Trading Academy</h2>
+                <p class="text-secondary" style="margin:5px 0 0;font-size:13px">Plain-English lessons for complete beginners across <strong>Trading Basics</strong>, <strong>Technical Analysis</strong>, <strong>Liquidity</strong>, <strong>Indicators</strong>, <strong>Risk Management</strong>, <strong>Strategies</strong>, <strong>Candlestick &amp; Chart Patterns</strong>, plus live <strong>BTC, Gold &amp; Forex</strong> practice charts.</p>
+              </div>
+              <div class="stack" style="min-width:240px;gap:7px">
+                <div class="row-between" style="font-size:12px">
+                  <span class="text-secondary">Overall Progress</span>
+                  <strong class="mono">${completedAll} / ${totalAll} (${pctAll}%)</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pctAll}%"></div></div>
+                <div class="row-between" style="font-size:11px;color:var(--text-muted)">
+                  <span>Quizzes passed: <strong class="mono">${qzDone.length}</strong></span>
+                  <span>Exercises: <strong class="mono">${exDone.length}/${cur.EXERCISES.length}</strong></span>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="bg-start-quiz">${TV.icon('sparkle', 13)} Interactive Pattern Quiz</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="row-between" style="gap:10px;flex-wrap:wrap">
+            <input id="bg-search" class="input" type="search" value="${esc(searchQ)}" placeholder="Search any topic (RSI, FVG, Gold, Stop Loss, Scalping, Hammer…)" style="flex:1;min-width:260px;padding:8px 12px;font-size:13px" aria-label="Search learning topics" />
+            <div class="row" style="gap:6px">
+              <button type="button" class="btn btn-sm" id="bg-open-patterns">Candlestick &amp; Chart Patterns (20)</button>
+              <button type="button" class="btn btn-sm btn-bull" id="bg-open-practical">🧪 Live Charts Lab</button>
+            </div>
+          </div>
+
+          ${q ? `
+            <section class="panel">
+              <div class="panel-header"><h3 class="panel-title">Search Results (${searchLessons.length + searchPats.length})</h3><button type="button" class="btn btn-sm" id="bg-clr-srch">Clear</button></div>
+              <div class="panel-body bg-topic-grid">
+                ${searchLessons.map((l) => {
+                  const cat = cur.CATEGORIES.find((c) => c.id === l.catId) || { label: '', color: '#3b82f6' };
+                  return `<article class="panel bg-topic-card" data-open-lesson="${l.id}"><span class="badge badge-info" style="align-self:flex-start">${esc(cat.label)}</span><h4 style="margin:0;font-size:14px">${esc(l.title)}</h4><p class="text-secondary" style="margin:0;font-size:12px">${esc(l.def.slice(0, 100))}…</p></article>`;
+                }).join('')}
+                ${searchPats.map((p) => `<article class="panel bg-topic-card" data-open-pat="${p.id}"><span class="badge badge-bull" style="align-self:flex-start">Pattern</span><h4 style="margin:0;font-size:14px">${esc(p.name)}</h4><p class="text-secondary" style="margin:0;font-size:12px">${esc(p.def.slice(0, 100))}…</p></article>`).join('')}
+                ${(!searchLessons.length && !searchPats.length) ? '<div class="empty-state" style="grid-column:1/-1">No lessons or patterns matched your search.</div>' : ''}
+              </div>
+            </section>
+          ` : `
+            <div class="bg-cat-grid">
+              ${cur.CATEGORIES.map((cat) => {
+                const isPrac = cat.id === 'practical';
+                const catLessons = cur.LESSONS.filter((l) => l.catId === cat.id);
+                const done = isPrac ? exDone.length : catLessons.filter((l) => learned.includes(l.id)).length;
+                const tot = isPrac ? cur.EXERCISES.length : catLessons.length;
+                return `
+                  <article class="panel bg-cat-card" data-open-cat="${cat.id}" style="border-top:3px solid ${cat.color}">
+                    <div class="row-between">
+                      <span class="bg-cat-ico" style="background:${cat.color}1e;color:${cat.color}">${cat.icon}</span>
+                      <span class="badge badge-neutral" style="font-size:10px">${esc(cat.level)}</span>
+                    </div>
+                    <h3 style="margin:4px 0 0;font-size:15.5px">${esc(cat.label)}</h3>
+                    <p class="text-secondary" style="margin:0;font-size:12px;line-height:1.45;flex:1">${esc(cat.desc)}</p>
+                    <div class="stack" style="gap:4px">
+                      <div class="row-between" style="font-size:11px"><span class="text-muted">${isPrac ? 'Exercises' : tot + ' lessons'}</span><strong class="mono">${done}/${tot}</strong></div>
+                      <div class="progress-track" style="height:5px"><div class="progress-fill" style="width:${tot ? Math.round((done / tot) * 100) : 0}%;background:${cat.color}"></div></div>
+                    </div>
+                  </article>
+                `;
+              }).join('')}
+              <article class="panel bg-cat-card" data-open-patterns-card="1" style="border-top:3px solid #6366f1">
+                <div class="row-between">
+                  <span class="bg-cat-ico" style="background:rgba(99,102,241,0.16);color:#6366f1">🕯️</span>
+                  <span class="badge badge-neutral" style="font-size:10px">Beginner</span>
+                </div>
+                <h3 style="margin:4px 0 0;font-size:15.5px">Candlestick &amp; Chart Patterns</h3>
+                <p class="text-secondary" style="margin:0;font-size:12px;line-height:1.45;flex:1">12 candlestick shapes + 8 classic chart patterns with SVG guides &amp; recognition quiz.</p>
+                <div class="stack" style="gap:4px">
+                  <div class="row-between" style="font-size:11px"><span class="text-muted">20 patterns</span><strong class="mono">${patDone}/${PATTERNS.length}</strong></div>
+                  <div class="progress-track" style="height:5px"><div class="progress-fill" style="width:${Math.round((patDone / PATTERNS.length) * 100)}%;background:#6366f1"></div></div>
+                </div>
+              </article>
+            </div>
+          `}
+
+          <div class="banner banner-warn" style="font-size:12px">
+            ${TV.icon('shield', 15)}
+            <span><strong>Important Risk Disclosure:</strong> All lessons on NexoPulse are strictly educational. Trading Crypto, Gold, Forex, and Stocks involves substantial risk of loss — we never promise guaranteed profits or issue personalized buy/sell signals.</span>
+          </div>
+        </div>
+      `;
+
+      container.querySelector('#bg-start-quiz').onclick = () => startQuiz(container);
+      container.querySelector('#bg-open-patterns').onclick = () => { academyView = 'patterns'; render(container); };
+      container.querySelector('#bg-open-practical').onclick = () => { academyView = 'cat:practical'; render(container); };
+      const patCard = container.querySelector('[data-open-patterns-card]'); if (patCard) patCard.onclick = () => { academyView = 'patterns'; render(container); };
+      const clr = container.querySelector('#bg-clr-srch'); if (clr) clr.onclick = () => { searchQ = ''; render(container); };
+      const si = container.querySelector('#bg-search');
+      si.oninput = () => { searchQ = si.value; render(container); const n = container.querySelector('#bg-search'); if (n) { n.focus(); n.setSelectionRange(searchQ.length, searchQ.length); } };
+      container.querySelectorAll('[data-open-cat]').forEach((el) => { el.onclick = () => { academyView = 'cat:' + el.dataset.openCat; searchQ = ''; render(container); }; });
+      container.querySelectorAll('[data-open-lesson]').forEach((el) => { el.onclick = () => { activeLessonId = el.dataset.openLesson; lessonQuizPicked = null; render(container); window.scrollTo(0, 0); }; });
+      container.querySelectorAll('[data-open-pat]').forEach((el) => { el.onclick = () => { const p = PATTERNS.find((x) => x.id === el.dataset.openPat); if (p) openPatternModal(container, p); }; });
+      return;
+    }
+
+    // 5. Existing Candlestick & Chart Patterns Library (with Back to Academy button!)
+    const total = PATTERNS.length;
+    const pct = Math.round((PATTERNS.filter((p) => learned.includes(p.id)).length / total) * 100);
 
     const filtered = PATTERNS.filter((p) => {
       if (tab === 'candles' && p.type !== 'candles') return false;
@@ -219,6 +633,9 @@
 
     container.innerHTML = `
       <div class="stack">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <button type="button" class="btn btn-sm" id="pat-back-home">← Back to Academy Home</button>
+        </div>
         <!-- Hero & Progress -->
         <section class="panel" style="background:linear-gradient(120deg, rgba(16,185,129,0.10), rgba(59,130,246,0.08) 55%, var(--bg-panel))">
           <div class="panel-body row-between" style="gap:16px">
@@ -296,6 +713,8 @@
     `;
 
     // Wire events
+    const pbh = container.querySelector('#pat-back-home');
+    if (pbh) pbh.onclick = () => { academyView = 'home'; render(container); };
     container.querySelector('#bg-start-quiz').onclick = () => startQuiz(container);
     container.querySelectorAll('[data-bg-tab]').forEach((b) => { b.onclick = () => { tab = b.dataset.bgTab; render(container); }; });
     container.querySelectorAll('[data-bg-bias]').forEach((b) => { b.onclick = () => { biasFilter = b.dataset.bgBias; render(container); }; });
@@ -343,20 +762,183 @@
             <div class="banner banner-bear" style="font-size:12px;padding:9px 11px">${TV.icon('alert', 14)}<span><strong>Common Mistake:</strong> ${esc(p.mistake)}</span></div>
           </div>
         </div>
-        <div class="modal-footer" style="justify-content:space-between">
-          <button type="button" class="btn" id="pm-practice">${TV.icon('candles', 13)} Practice on Live Chart</button>
+        <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary" id="pm-ai-help">${TV.icon('bot', 13)} AI Learning Assistant</button>
+            <button type="button" class="btn" id="pm-practice">${TV.icon('candles', 13)} Practice on Live Chart</button>
+          </div>
           <button type="button" class="btn ${isDone ? '' : 'btn-bull'}" id="pm-mark">${TV.icon('check', 13)} ${isDone ? 'Mark Unlearned' : 'Mark as Learned'}</button>
         </div>
       </div>
     `;
     document.body.appendChild(wrap);
     wrap.querySelector('#pm-close').onclick = () => wrap.remove();
+    wrap.querySelector('#pm-ai-help').onclick = () => openLearningAssistant({
+      title: p.name,
+      def: p.def,
+      example: p.spot,
+      mistake: p.mistake,
+      category: p.type === 'candles' ? 'Candlestick Pattern' : 'Chart Pattern'
+    });
     wrap.querySelector('#pm-practice').onclick = () => { wrap.remove(); TV.app.navigate('charts'); };
     wrap.querySelector('#pm-mark').onclick = () => {
       toggleLearned(p.id);
       wrap.remove();
       render(container);
     };
+  }
+
+  // Plain-English Beginner AI Learning Assistant (strictly educational, no predictions, says 'not clearly visible.' when unclear)
+  function answerBeginnerQuestion(rawQ, ctx) {
+    const q = String(rawQ || '').trim().toLowerCase();
+    const title = ctx && ctx.title ? ctx.title : 'this lesson';
+
+    // 1. Guardrail: No price predictions or buy/sell signals
+    if (/(predict|forecast|target price|will .* (go up|go down|hit|reach|moon|crash)|should i (buy|sell|long|short)|buy now|sell now|guaranteed|100% win|signal|tomorrow|next week)/.test(q)) {
+      return `I can't predict future prices, guarantee profits, or tell you to buy or sell. In beginner trading, nobody knows where price will go next — focus on simple chart reading, keeping risk small, and practicing safely in Demo mode.`;
+    }
+
+    // 2. Guardrail: Advanced trading advice redirect
+    if (/(options|greeks|delta hedge|gamma|arbitrage|algorithm|hft|margin call formula|100x|50x|martingale|grid bot|dark pool)/.test(q)) {
+      return `That is an advanced topic beyond beginner lessons, so I won't give advanced trading advice here. For now, focus on the basics: reading trends, support/resistance, simple patterns, and risking only a small fixed amount per practice trade.`;
+    }
+
+    // 3. Guardrail: Things not clearly visible without live order-book / chart image
+    if (/(hidden order|exact liquidity|exact stop|where are banks|whale order|right now on my chart|what do you see|live candle|clearly visible|is it clear|exact number|order book)/.test(q)) {
+      return `If a detail or exact resting order isn't shown directly on the chart in front of you, the honest answer is: not clearly visible. Never guess hidden orders or unclear price zones — wait until a level is obvious.`;
+    }
+
+    // 4. Current lesson quick prompts
+    if (q.includes('1 sentence') || q.includes('one sentence') || q.includes('explain this') || q.includes('simple summary') || q === 'summary') {
+      return ctx && ctx.def
+        ? `In simple words: ${ctx.def}`
+        : `This lesson explains a core trading idea in plain English so you can read charts calmly before risking real money.`;
+    }
+    if (q.includes('example')) {
+      return ctx && ctx.example
+        ? `Simple example: ${ctx.example}`
+        : `Try opening a BTC, Gold, or EUR/USD chart in Demo mode and spotting one clean area where price bounced twice.`;
+    }
+    if (q.includes('mistake') || q.includes('avoid')) {
+      return ctx && ctx.mistake
+        ? `Common beginner mistake to avoid: ${ctx.mistake}`
+        : `The biggest beginner mistake is guessing when a chart is unclear, skipping a stop loss, or risking too much on one idea.`;
+    }
+
+    // 5. Core beginner topics
+    if (/(candlestick|hammer|doji|engulfing|shooting star|hanging man|wick|body|marubozu)/.test(q)) {
+      return `Candlesticks show who pushed price during one time period. Green means price closed higher than it opened (buyers stronger); red means lower (sellers stronger). A long wick shows price tried a level and got rejected. Always check where the candle appears — if it's stuck in a messy sideways zone, its meaning is not clearly visible.`;
+    }
+    if (/(chart pattern|head and shoulders|double top|double bottom|triangle|flag|wedge|cup)/.test(q)) {
+      return `Chart patterns are simple shapes formed by many candles — like triangles (squeezing price), double bottoms (floor tested twice), or flags (short pause in a move). Beginners do best waiting for a clear candle close outside the shape. If the shape looks sloppy or forced, it's not clearly visible — skip it.`;
+    }
+    if (/(support|resistance|floor|ceiling|s\/r|zone)/.test(q)) {
+      return `Support is like a floor underneath price where buyers have slowed drops before. Resistance is like a ceiling above price where sellers have slowed rallies before. Think of them as rough zones, not exact pennies. If price only touched a spot once randomly, a level is not clearly visible.`;
+    }
+    if (/(trend|volume|bullish|bearish|higher high|lower low|breakout|trendline)/.test(q)) {
+      return `An uptrend usually prints higher highs and higher lows (buyers stronger). A downtrend prints lower highs and lower lows (sellers stronger). Volume shows how much activity sits behind a move — stronger volume often means more real interest. If candles overlap sideways with no clean slope, the trend is not clearly visible.`;
+    }
+    if (/(liquidity|sweep|buy-side|sell-side|order block|fvg|fair value|supply|demand)/.test(q)) {
+      return `Liquidity simply means areas where many orders or stop-losses may sit — often above obvious highs or below obvious lows. A sweep happens when price briefly pokes past a high/low and snaps back inside. Exact hidden orders are not clearly visible on a normal candlestick chart, so treat these only as possible zones, never guarantees.`;
+    }
+    if (/(risk|stop loss|take profit|position size|leverage|r:r|reward|psychology|lose|loss|safe)/.test(q)) {
+      return `Basic risk comes down to 3 simple habits: (1) Decide your stop loss BEFORE entering so one mistake stays small, (2) Know your target profit ahead of time, and (3) Keep practice risk tiny (for example, around 1% in Demo mode) and avoid high leverage while learning. Good risk control matters far more than guessing right.`;
+    }
+    if (/(rsi|macd|moving average|ema|sma|bollinger|vwap|indicator)/.test(q)) {
+      return `Indicators are just simple helper tools built from past prices — they cannot predict the future. For example, RSI gauges momentum between 0 and 100, Moving Averages smooth out trend direction, and Bollinger Bands show when moves get quiet or wild. Keep charts simple with only 1–2 helpers.`;
+    }
+
+    // 6. Friendly fallback referencing current lesson
+    return ctx && ctx.def
+      ? `Good question about "${title}". Here's the plain-English idea: ${ctx.def} You can ask me about candlestick patterns, chart patterns, support/resistance, trend & volume, liquidity, or basic risk. If a specific detail isn't clear from the lesson, it's not clearly visible.`
+      : `I can help explain candlestick patterns, chart patterns, support and resistance, trend and volume, liquidity, and basic risk in plain words. Try tapping one of the quick questions below!`;
+  }
+
+  function openLearningAssistant(ctx) {
+    const esc = TV.store.escapeHtml;
+    const old = document.getElementById('bg-ai-assist-modal');
+    if (old) old.remove();
+
+    const msgs = [
+      {
+        role: 'ai',
+        text: `Hi! I'm your AI Learning Assistant for **${ctx.title}**. Ask me anything in simple words — I'll explain clearly without jargon, predictions, or advanced trading advice.`
+      }
+    ];
+    const quickQs = [
+      'Explain this in 1 sentence',
+      'Give a simple example',
+      'What mistake should I avoid?',
+      'Explain support and resistance',
+      'How does basic risk work?',
+      'Are hidden orders clearly visible?'
+    ];
+
+    const wrap = document.createElement('div');
+    wrap.id = 'bg-ai-assist-modal';
+    wrap.className = 'modal-backdrop';
+    wrap.style.zIndex = '160';
+    wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true" aria-label="AI Learning Assistant" style="max-width:560px;width:95%">
+        <div class="modal-header">
+          <div>
+            <div class="badge badge-bull" style="margin-bottom:3px;font-size:9.5px">BEGINNER FRIENDLY · NO PREDICTIONS</div>
+            <h3 style="margin:0;font-size:16px">${TV.icon('bot', 15)} AI Learning Assistant</h3>
+            <div class="text-muted" style="font-size:11.5px">Lesson: ${esc(ctx.title)}</div>
+          </div>
+          <button type="button" class="btn-icon" id="la-close" aria-label="Close AI Learning Assistant">${TV.icon('x', 16)}</button>
+        </div>
+        <div class="modal-body stack" style="gap:10px">
+          <div id="la-msgs" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px"></div>
+          <div class="row" style="gap:5px;flex-wrap:wrap">
+            ${quickQs.map((q) => `<button type="button" class="chip" style="font-size:10.5px;padding:3px 8px" data-la-q="${esc(q)}">${esc(q)}</button>`).join('')}
+          </div>
+          <form id="la-form" class="row" style="flex-wrap:nowrap;gap:8px">
+            <input id="la-input" class="input" placeholder="Ask a simple question about this lesson…" autocomplete="off" style="font-size:13px" />
+            <button type="submit" class="btn btn-primary btn-sm">Ask</button>
+          </form>
+          <div class="text-muted" style="font-size:10.5px">Educational answers only — no price predictions, no advanced trading advice, and says “not clearly visible” when unclear.</div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+
+    const renderMsgs = () => {
+      const box = wrap.querySelector('#la-msgs');
+      box.innerHTML = msgs.map((m) => `
+        <div class="msg ${m.role === 'user' ? 'msg-user' : 'msg-ai'}" style="padding:9px 12px;font-size:12.5px;line-height:1.5">
+          ${esc(m.text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')}
+        </div>
+      `).join('');
+      box.scrollTop = box.scrollHeight;
+    };
+    const ask = (qText) => {
+      const q = String(qText || '').trim();
+      if (!q) return;
+      msgs.push({ role: 'user', text: q });
+      msgs.push({ role: 'ai', text: answerBeginnerQuestion(q, ctx) });
+      renderMsgs();
+    };
+
+    renderMsgs();
+    wrap.querySelector('#la-close').onclick = () => wrap.remove();
+    wrap.querySelectorAll('[data-la-q]').forEach((b) => { b.onclick = () => ask(b.dataset.laQ); });
+    wrap.querySelector('#la-form').onsubmit = (e) => {
+      e.preventDefault();
+      const inp = wrap.querySelector('#la-input');
+      const val = inp.value;
+      inp.value = '';
+      ask(val);
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        wrap.remove();
+        document.removeEventListener('keydown', onEsc);
+      }
+    };
+    document.addEventListener('keydown', onEsc);
+    wrap.querySelector('#la-input')?.focus();
   }
 
   function startQuiz(container) {
@@ -427,5 +1009,5 @@
   }
 
   TV.views = TV.views || {};
-  TV.views.beginners = { render };
+  TV.views.beginners = { render, destroy: destroyPracCharts, openLearningAssistant };
 })(window.TV = window.TV || {});
