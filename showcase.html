@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexoPulse — 3D Holographic Trading Showcase</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #04070d;
+      color: #f8fafc;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    /* Subtle film grain + radial vignette */
+    .vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at 50% 48%, transparent 38%, rgba(2, 5, 11, 0.72) 100%);
+    }
+    /* Top minimal control bar */
+    .hud-controls {
+      position: fixed;
+      top: 18px;
+      left: 20px;
+      right: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 20;
+      pointer-events: none;
+    }
+    .hud-controls > * { pointer-events: auto; }
+    .brand-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 99px;
+      background: rgba(10, 16, 28, 0.56);
+      border: 1px solid rgba(251, 191, 36, 0.25);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    }
+    .brand-pill img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .brand-pill strong {
+      font-size: 14px;
+      letter-spacing: 0.04em;
+      background: linear-gradient(90deg, #38bdf8, #e2e8f0, #fbbf24);
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .ctrl-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 99px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(10, 16, 28, 0.62);
+      backdrop-filter: blur(12px);
+      color: #e2e8f0;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.18s ease;
+    }
+    .pill-btn:hover {
+      border-color: #fbbf24;
+      color: #fff;
+      box-shadow: 0 0 18px rgba(251, 191, 36, 0.2);
+    }
+    .pill-btn.gold {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(251, 191, 36, 0.12));
+      border-color: rgba(251, 191, 36, 0.55);
+      color: #fde68a;
+    }
+    .pill-btn.recording {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: #ef4444;
+      color: #fecaca;
+    }
+    .bottom-caption {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 16px;
+      border-radius: 99px;
+      background: rgba(10, 16, 28, 0.52);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      backdrop-filter: blur(12px);
+      font-size: 12px;
+      color: #94a3b8;
+      z-index: 20;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    @media (max-width: 680px) {
+      .bottom-caption { display: none; }
+      .brand-pill span { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div class="vignette"></div>
+
+  <div class="hud-controls">
+    <div class="brand-pill">
+      <img src="assets/favicon-32x32.png" alt="NexoPulse" />
+      <strong>NEXOPULSE 3D</strong>
+      <span style="font-size:11px;color:#94a3b8">Holographic Terminal</span>
+    </div>
+    <div class="ctrl-group">
+      <button class="pill-btn" id="btn-pause">Pause Motion</button>
+      <button class="pill-btn" id="btn-zoom">Parallax Zoom: On</button>
+      <button class="pill-btn gold" id="btn-record">● Record 10s Video (.webm)</button>
+      <a class="pill-btn" href="./index.html">← Back to App</a>
+    </div>
+  </div>
+
+  <div class="bottom-caption">Move mouse to shift camera parallax · Live metallic Gold, Silver & Crypto holographic orbit</div>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d');
+      let W = 0, H = 0, DPR = 1;
+
+      function resize() {
+        W = window.innerWidth;
+        H = window.innerHeight;
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = W * DPR;
+        canvas.height = H * DPR;
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // Mouse parallax target
+      let mx = 0, my = 0, smx = 0, smy = 0;
+      window.addEventListener('mousemove', (e) => {
+        mx = (e.clientX / W - 0.5) * 2;
+        my = (e.clientY / H - 0.5) * 2;
+      });
+
+      // Controls
+      let paused = false;
+      let autoZoom = true;
+      document.getElementById('btn-pause').onclick = (e) => {
+        paused = !paused;
+        e.target.textContent = paused ? 'Resume Motion' : 'Pause Motion';
+      };
+      document.getElementById('btn-zoom').onclick = (e) => {
+        autoZoom = !autoZoom;
+        e.target.textContent = 'Parallax Zoom: ' + (autoZoom ? 'On' : 'Off');
+      };
+
+      // Record 10s WebM video from canvas
+      const recBtn = document.getElementById('btn-record');
+      recBtn.onclick = () => {
+        if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
+          alert('Video recording is not supported in this browser. Try Chrome or Edge.');
+          return;
+        }
+        const stream = canvas.captureStream(60);
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+          ? 'video/webm;codecs=vp9'
+          : 'video/webm';
+        const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
+        const chunks = [];
+        recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
+        recorder.onstop = () => {
+          const blob = new Blob(chunks, { type: 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'NexoPulse-3D-Showcase.webm';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          recBtn.classList.remove('recording');
+          recBtn.textContent = '● Record 10s Video (.webm)';
+        };
+        recBtn.classList.add('recording');
+        let secLeft = 10;
+        recBtn.textContent = `■ Recording (${secLeft}s)…`;
+        recorder.start();
+        const timer = setInterval(() => {
+          secLeft--;
+          if (secLeft > 0) recBtn.textContent = `■ Recording (${secLeft}s)…`;
+          else { clearInterval(timer); recorder.stop(); }
+        }, 1000);
+      };
+
+      // Optional live ticker prices from Binance
+      const liveQuotes = {
+        btc: { label: 'BTC/USDT', price: 'LIVE', chg: '+2.4%' },
+        eth: { label: 'ETH/USDT', price: 'LIVE', chg: '+1.8%' },
+        xau: { label: 'GOLD XAU', price: 'LIVE', chg: '+0.4%' }
+      };
+      fetch('https://api.binance.com/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(['BTCUSDT', 'ETHUSDT', 'PAXGUSDT'])))
+        .then((r) => r.ok ? r.json() : null)
+        .then((rows) => {
+          if (!Array.isArray(rows)) return;
+          rows.forEach((d) => {
+            const p = Number(d.lastPrice).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const c = Number(d.priceChangePercent);
+            const cs = (c >= 0 ? '+' : '') + c.toFixed(2) + '%';
+            if (d.symbol === 'BTCUSDT') { liveQuotes.btc.price = '$' + p; liveQuotes.btc.chg = cs; }
+            if (d.symbol === 'ETHUSDT') { liveQuotes.eth.price = '$' + p; liveQuotes.eth.chg = cs; }
+            if (d.symbol === 'PAXGUSDT') { liveQuotes.xau.price = '$' + p; liveQuotes.xau.chg = cs; }
+          });
+        }).catch(() => {});
+
+      // Starfield depth particles
+      const stars = Array.from({ length: 190 }, () => ({
+        x: (Math.random() - 0.5) * 2.2,
+        y: (Math.random() - 0.5) * 2.2,
+        z: Math.random(),
+        r: Math.random() * 1.6 + 0.3,
+        col: Math.random() > 0.72 ? '#fbbf24' : Math.random() > 0.5 ? '#38bdf8' : '#cbd5e1'
+      }));
+
+      // Holographic globe surface nodes (Fibonacci sphere)
+      const N_POINTS = 420;
+      const globePts = [];
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < N_POINTS; i++) {
+        const y = 1 - (i / (N_POINTS - 1)) * 2;
+        const radius = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = goldenAngle * i;
+        globePts.push({
+          x: Math.cos(theta) * radius,
+          y,
+          z: Math.sin(theta) * radius,
+          gold: Math.random() > 0.74
+        });
+      }
+
+      // Great-circle global hub arcs
+      const hubs = [
+        { lat: 0.7, lon: -1.3 }, // New York
+        { lat: 0.9, lon: 0.0 },  // London
+        { lat: 0.44, lon: 0.96 },// Dubai
+        { lat: 0.33, lon: 1.27 },// Mumbai
+        { lat: 0.62, lon: 2.44 },// Tokyo
+        { lat: 0.02, lon: 1.81 },// Singapore
+        { lat: -0.59, lon: 2.64 }// Sydney
+      ];
+      function latLonToVec(lat, lon) {
+        return {
+          x: Math.cos(lat) * Math.cos(lon),
+          y: Math.sin(lat),
+          z: Math.cos(lat) * Math.sin(lon)
+        };
+      }
+      const arcPairs = [[0,1],[1,2],[2,3],[3,5],[5,4],[4,0],[2,5],[5,6]];
+
+      // Metallic Gold & Silver orbiting crypto coins
+      const coins = [
+        { sym: '₿', name: 'BTC', radius: 1.48, tiltX: 0.32, tiltZ: -0.22, speed: 0.38, phase: 0.0, size: 22, metal: 'gold' },
+        { sym: 'Au', name: 'GOLD', radius: 1.62, tiltX: -0.45, tiltZ: 0.18, speed: 0.27, phase: 2.1, size: 20, metal: 'gold' },
+        { sym: 'Ξ', name: 'ETH', radius: 1.42, tiltX: 0.18, tiltZ: 0.42, speed: 0.44, phase: 4.2, size: 19, metal: 'silver' },
+        { sym: 'Ag', name: 'SILV', radius: 1.72, tiltX: -0.28, tiltZ: -0.35, speed: 0.22, phase: 1.1, size: 18, metal: 'silver' },
+        { sym: '◎', name: 'SOL', radius: 1.56, tiltX: 0.52, tiltZ: -0.08, speed: 0.34, phase: 3.3, size: 17, metal: 'gold' }
+      ];
+
+      // 3D rotation helper
+      function rotate3D(p, rx, ry, rz) {
+        // Y axis
+        let x = p.x * Math.cos(ry) + p.z * Math.sin(ry);
+        let z = -p.x * Math.sin(ry) + p.z * Math.cos(ry);
+        let y = p.y;
+        // X axis
+        const y2 = y * Math.cos(rx) - z * Math.sin(rx);
+        const z2 = y * Math.sin(rx) + z * Math.cos(rx);
+        y = y2; z = z2;
+        // Z axis
+        if (rz) {
+          const x3 = x * Math.cos(rz) - y * Math.sin(rz);
+          const y3 = x * Math.sin(rz) + y * Math.cos(rz);
+          x = x3; y = y3;
+        }
+        return { x, y, z };
+      }
+
+      function drawGlassCard(x, y, w, h, title, value, chg, accent, sparkPhase) {
+        ctx.save();
+        // Subtle parallax drop shadow
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 24;
+        ctx.fillStyle = 'rgba(12, 19, 34, 0.62)';
+        ctx.strokeStyle = accent === 'gold' ? 'rgba(251, 191, 36, 0.42)' : accent === 'silver' ? 'rgba(203, 213, 225, 0.35)' : 'rgba(56, 189, 248, 0.38)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, 14);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.stroke();
+
+        // Top gloss highlight
+        const gloss = ctx.createLinearGradient(x, y, x, y + h * 0.55);
+        gloss.addColorStop(0, 'rgba(255,255,255,0.08)');
+        gloss.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gloss;
+        ctx.beginPath();
+        ctx.roundRect(x + 1, y + 1, w - 2, h * 0.5, 13);
+        ctx.fill();
+
+        const isUp = !chg.startsWith('-');
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 10.5px Inter, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(title, x + 14, y + 22);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 17px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillText(value, x + 14, y + 46);
+
+        ctx.fillStyle = isUp ? '#34d399' : '#f87171';
+        ctx.font = 'bold 11.5px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillText(chg, x + 14, y + 65);
+
+        // Animated mini candlestick/sparkline inside card
+        const sx = x + w - 90, sy = y + 26, sw = 74, sh = 38;
+        ctx.strokeStyle = accent === 'gold' ? '#fbbf24' : '#38bdf8';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let i = 0; i <= 14; i++) {
+          const px = sx + (i / 14) * sw;
+          const py = sy + sh * 0.5 + Math.sin(i * 0.65 + sparkPhase) * 11 + Math.cos(i * 1.15 - sparkPhase * 0.7) * 5;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawMetallicCoin(x, y, size, sym, metal, depthAlpha) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.28, Math.min(1, depthAlpha));
+        // Outer glow
+        const glow = ctx.createRadialGradient(x, y, size * 0.2, x, y, size * 2.1);
+        if (metal === 'gold') {
+          glow.addColorStop(0, 'rgba(251, 191, 36, 0.52)');
+          glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        } else {
+          glow.addColorStop(0, 'rgba(226, 232, 240, 0.45)');
+          glow.addColorStop(1, 'rgba(148, 163, 184, 0)');
+        }
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(x, y, size * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Metallic disc gradient
+        const disc = ctx.createLinearGradient(x - size, y - size, x + size, y + size);
+        if (metal === 'gold') {
+          disc.addColorStop(0, '#fef3c7');
+          disc.addColorStop(0.32, '#f59e0b');
+          disc.addColorStop(0.68, '#b45309');
+          disc.addColorStop(1, '#fde68a');
+        } else {
+          disc.addColorStop(0, '#ffffff');
+          disc.addColorStop(0.35, '#cbd5e1');
+          disc.addColorStop(0.7, '#475569');
+          disc.addColorStop(1, '#f1f5f9');
+        }
+        ctx.fillStyle = disc;
+        ctx.beginPath();
+        ctx.arc(x, y, size, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Inner coin rim
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(x, y, size * 0.78, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#0b101b';
+        ctx.font = `bold ${Math.round(size * 0.78)}px Inter, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(sym, x, y + 1);
+        ctx.restore();
+      }
+
+      let t = 0;
+      let lastTs = performance.now();
+
+      function frame(now) {
+        const dt = Math.min(0.05, (now - lastTs) / 1000);
+        lastTs = now;
+        if (!paused) t += dt;
+
+        // Smooth mouse parallax damping
+        smx += (mx - smx) * 0.06;
+        smy += (my - smy) * 0.06;
+
+        // Background deep metallic space gradient
+        const bg = ctx.createRadialGradient(W * 0.5, H * 0.48, 30, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
+        bg.addColorStop(0, '#0f1c34');
+        bg.addColorStop(0.42, '#070e1c');
+        bg.addColorStop(1, '#03060b');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, W, H);
+
+        // Ambient holographic floor grid perspective
+        ctx.save();
+        const horizon = H * 0.62 + smy * -14;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.09)';
+        ctx.lineWidth = 1;
+        for (let i = -12; i <= 12; i++) {
+          const topX = W / 2 + i * 36;
+          const botX = W / 2 + i * 160 + smx * -45;
+          ctx.beginPath();
+          ctx.moveTo(topX, horizon);
+          ctx.lineTo(botX, H + 40);
+          ctx.stroke();
+        }
+        const gridShift = (t * 0.35) % 1;
+        for (let r = 0; r < 10; r++) {
+          const p = (r + gridShift) / 10;
+          const y = horizon + Math.pow(p, 2.2) * (H - horizon + 40);
+          ctx.strokeStyle = `rgba(251, 191, 36, ${0.04 + p * 0.08})`;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Parallax starfield
+        stars.forEach((s) => {
+          const px = W / 2 + (s.x * W * 0.55) + smx * -32 * s.z;
+          const py = H / 2 + (s.y * H * 0.55) + smy * -24 * s.z;
+          const twinkle = 0.35 + Math.abs(Math.sin(t * 1.4 + s.x * 12)) * 0.55;
+          ctx.globalAlpha = twinkle * (0.4 + s.z * 0.6);
+          ctx.fillStyle = s.col;
+          ctx.beginPath();
+          ctx.arc(px, py, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        // Smooth camera parallax zoom breathing
+        const zoomWave = autoZoom ? 1 + Math.sin(t * 0.42) * 0.11 : 1;
+        const baseR = Math.min(W, H) * 0.275 * zoomWave;
+        const cx = W * 0.5 + smx * -24;
+        const cy = H * 0.49 + smy * -16;
+        const rotY = t * 0.26 + smx * 0.38;
+        const rotX = 0.22 + Math.sin(t * 0.23) * 0.12 + smy * 0.22;
+
+        // Globe inner atmospheric glow
+        const halo = ctx.createRadialGradient(cx, cy, baseR * 0.55, cx, cy, baseR * 1.55);
+        halo.addColorStop(0, 'rgba(56, 189, 248, 0.20)');
+        halo.addColorStop(0.55, 'rgba(251, 191, 36, 0.11)');
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, cy, baseR * 1.55, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark holographic sphere silhouette
+        const sph = ctx.createRadialGradient(cx - baseR * 0.28, cy - baseR * 0.28, baseR * 0.1, cx, cy, baseR);
+        sph.addColorStop(0, 'rgba(30, 58, 95, 0.55)');
+        sph.addColorStop(0.7, 'rgba(8, 16, 32, 0.85)');
+        sph.addColorStop(1, 'rgba(251, 191, 36, 0.22)');
+        ctx.fillStyle = sph;
+        ctx.beginPath();
+        ctx.arc(cx, cy, baseR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Orbit rings (gold & silver metallic tilted ellipses)
+        const coinStates = coins.map((c) => {
+          const ang = t * c.speed + c.phase;
+          const pos = { x: Math.cos(ang) * c.radius, y: 0, z: Math.sin(ang) * c.radius };
+          const rp = rotate3D(pos, c.tiltX + rotX * 0.4, 0, c.tiltZ);
+          return { c, rp, sx: cx + rp.x * baseR, sy: cy + rp.y * baseR };
+        });
+
+        // Draw orbit tracks
+        coins.forEach((c) => {
+          ctx.save();
+          ctx.strokeStyle = c.metal === 'gold' ? 'rgba(251, 191, 36, 0.25)' : 'rgba(203, 213, 225, 0.20)';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          for (let a = 0; a <= 64; a++) {
+            const ang = (a / 64) * Math.PI * 2;
+            const rp = rotate3D({ x: Math.cos(ang) * c.radius, y: 0, z: Math.sin(ang) * c.radius }, c.tiltX + rotX * 0.4, 0, c.tiltZ);
+            const px = cx + rp.x * baseR, py = cy + rp.y * baseR;
+            if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        // Coins behind globe
+        coinStates.filter((s) => s.rp.z < 0).forEach((s) => {
+          drawMetallicCoin(s.sx, s.sy, s.c.size * (0.78 + zoomWave * 0.14), s.c.sym, s.c.metal, 0.62);
+        });
+
+        // Holographic latitude & longitude wireframe arcs
+        ctx.lineWidth = 0.85;
+        for (let latDeg = -60; latDeg <= 60; latDeg += 30) {
+          const lat = (latDeg * Math.PI) / 180;
+          ctx.strokeStyle = latDeg === 0 ? 'rgba(251, 191, 36, 0.34)' : 'rgba(56, 189, 248, 0.16)';
+          ctx.beginPath();
+          for (let i = 0; i <= 48; i++) {
+            const lon = (i / 48) * Math.PI * 2;
+            const v = rotate3D(latLonToVec(lat, lon), rotX, rotY);
+            const px = cx + v.x * baseR, py = cy + v.y * baseR;
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
+        // Globe surface points
+        globePts.forEach((p) => {
+          const rp = rotate3D(p, rotX, rotY);
+          if (rp.z < -0.25) return;
+          const depth = (rp.z + 1) / 2;
+          const px = cx + rp.x * baseR;
+          const py = cy + rp.y * baseR;
+          ctx.fillStyle = p.gold ? `rgba(251, 191, 36, ${0.22 + depth * 0.72})` : `rgba(56, 189, 248, ${0.15 + depth * 0.65})`;
+          ctx.beginPath();
+          ctx.arc(px, py, 0.9 + depth * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        // Animated trade data arcs between global hubs
+        arcPairs.forEach(([ia, ib], idx) => {
+          const va = latLonToVec(hubs[ia].lat, hubs[ia].lon);
+          const vb = latLonToVec(hubs[ib].lat, hubs[ib].lon);
+          const pulse = (t * 0.55 + idx * 0.19) % 1;
+          ctx.beginPath();
+          for (let s = 0; s <= 26; s++) {
+            const f = s / 26;
+            const lift = 1 + Math.sin(f * Math.PI) * 0.24;
+            const mix = {
+              x: (va.x * (1 - f) + vb.x * f) * lift,
+              y: (va.y * (1 - f) + vb.y * f) * lift,
+              z: (va.z * (1 - f) + vb.z * f) * lift
+            };
+            const rp = rotate3D(mix, rotX, rotY);
+            const px = cx + rp.x * baseR, py = cy + rp.y * baseR;
+            if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = idx % 2 === 0 ? 'rgba(251, 191, 36, 0.42)' : 'rgba(56, 189, 248, 0.42)';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          // Traveling pulse photon
+          const lift = 1 + Math.sin(pulse * Math.PI) * 0.24;
+          const pv = rotate3D({
+            x: (va.x * (1 - pulse) + vb.x * pulse) * lift,
+            y: (va.y * (1 - pulse) + vb.y * pulse) * lift,
+            z: (va.z * (1 - pulse) + vb.z * pulse) * lift
+          }, rotX, rotY);
+          if (pv.z > -0.1) {
+            ctx.fillStyle = idx % 2 === 0 ? '#fde68a' : '#7dd3fc';
+            ctx.beginPath();
+            ctx.arc(cx + pv.x * baseR, cy + pv.y * baseR, 3.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+
+        // Coins in front of globe
+        coinStates.filter((s) => s.rp.z >= 0).forEach((s) => {
+          drawMetallicCoin(s.sx, s.sy, s.c.size * (0.95 + zoomWave * 0.18), s.c.sym, s.c.metal, 1);
+        });
+
+        // Floating Dark Glassmorphism Dashboard Cards (with parallax offset!)
+        if (W >= 780) {
+          const cw = 232, ch = 80;
+          const float1 = Math.sin(t * 0.9) * 8;
+          const float2 = Math.cos(t * 0.78) * 9;
+          const float3 = Math.sin(t * 0.84 + 1.5) * 7;
+
+          drawGlassCard(W * 0.06 + smx * 18, H * 0.27 + float1 + smy * 12, cw, ch, 'BITCOIN · BTC/USDT', liveQuotes.btc.price, liveQuotes.btc.chg, 'gold', t * 1.4);
+          drawGlassCard(W * 0.08 + smx * 26, H * 0.61 + float2 + smy * 16, cw, ch, 'ETHEREUM · ETH/USDT', liveQuotes.eth.price, liveQuotes.eth.chg, 'silver', t * 1.1 + 2);
+          drawGlassCard(W - cw - W * 0.06 + smx * 22, H * 0.34 + float3 + smy * 14, cw, ch, 'GOLD SPOT · XAU/USD', liveQuotes.xau.price, liveQuotes.xau.chg, 'gold', t * 0.9 + 4);
+
+          // Bottom-right sleek glass AI status panel
+          drawGlassCard(W - cw - W * 0.08 + smx * 16, H * 0.63 - float1 + smy * 10, cw, ch, 'AI TECHNICAL SIGNAL', 'TP1 · TP2 · TP3', '+6.4% Proj', 'cyan', t * 1.6 + 1);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
