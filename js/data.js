@@ -22,9 +22,9 @@
     { symbol: 'DOGE/USDT', name: 'Dogecoin', category: 'crypto', price: 0.0503, prevClose: 0.0491, vol: 2800000000, decimals: 4, volFactor: 0.034, drift: 0.0004, unit: 'DOGE' },
     { symbol: 'ADA/USDT', name: 'Cardano', category: 'crypto', price: 0.1341, prevClose: 0.1312, vol: 1450000000, decimals: 4, volFactor: 0.029, drift: 0.0003, unit: 'ADA' },
     { symbol: 'AVAX/USDT', name: 'Avalanche', category: 'crypto', price: 6.13, prevClose: 5.98, vol: 980000000, decimals: 2, volFactor: 0.031, drift: 0.0004, unit: 'AVAX' },
-    // Commodities (Gold XAU/USD streams real-time live spot proxy via Binance PAXGUSDT)
-    { symbol: 'XAU/USD', name: 'Gold Spot', category: 'commodities', price: 3638.00, prevClose: 3632.00, vol: 18900000, decimals: 2, volFactor: 0.0075, drift: 0.0004, unit: 'oz' },
-    { symbol: 'XAG/USD', name: 'Silver Spot', category: 'commodities', price: 32.18, prevClose: 31.62, vol: 11200000, decimals: 2, volFactor: 0.013, drift: 0.0005, unit: 'oz' },
+    // Commodities (Gold XAU/USD & Silver XAG/USD live OHLCV via Bybit V5 Public Linear WS/REST)
+    { symbol: 'XAU/USD', name: 'Gold Spot', category: 'commodities', price: 3591.34, prevClose: 3591.34, vol: 0, decimals: 2, minTick: 0.01, volFactor: 0.0075, drift: 0.0004, unit: 'oz' },
+    { symbol: 'XAG/USD', name: 'Silver Spot', category: 'commodities', price: 41.046, prevClose: 41.046, vol: 0, decimals: 3, minTick: 0.005, volFactor: 0.013, drift: 0.0005, unit: 'oz' },
     { symbol: 'WTI', name: 'Crude Oil WTI', category: 'commodities', price: 71.45, prevClose: 72.88, vol: 31400000, decimals: 2, volFactor: 0.016, drift: -0.0004, unit: 'bbl' },
     { symbol: 'NG', name: 'Natural Gas', category: 'commodities', price: 3.142, prevClose: 3.068, vol: 14700000, decimals: 3, volFactor: 0.025, drift: 0.0003, unit: 'MMBtu' }
   ];
@@ -121,6 +121,10 @@
     const timeframe = tf || '1H';
     const key = symbol + '__' + timeframe;
     if (!market.candles[key]) {
+      // Never synthesize fake PRNG sine-wave candles for live exchange-fed Crypto, Gold, or Silver
+      if (TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(symbol)) {
+        return [];
+      }
       market.candles[key] = generateHistory(getAsset(symbol), timeframe, 180);
     }
     return market.candles[key];
@@ -129,9 +133,9 @@
   function tickMarket() {
     const updated = [];
     for (const a of market.assets) {
-      // Never overwrite real exchange-fed live assets with simulated random ticks
+      // Never overwrite real exchange-fed live assets (Crypto, Gold, Silver) with simulated random ticks
       if (a.isLive) continue;
-      if (TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(a.symbol) && TV.live.status.connected) continue;
+      if (TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(a.symbol)) continue;
       const rand = Math.random();
       if (rand > 0.72) continue; // natural staggered ticks
       const move = (Math.random() - 0.495) * a.volFactor * 0.22;

@@ -340,8 +340,9 @@
     const tickerAssets = [
       TV.data.getAsset('BTC/USDT'),
       TV.data.getAsset('XAU/USD'),
+      TV.data.getAsset('XAG/USD'),
       ...TV.data.market.assets.filter((a) => a.category === 'crypto' && a.symbol !== 'BTC/USDT'),
-      ...TV.data.market.assets.filter((a) => a.category !== 'crypto' && a.symbol !== 'XAU/USD').slice(0, 4)
+      ...TV.data.market.assets.filter((a) => a.category !== 'crypto' && a.symbol !== 'XAU/USD' && a.symbol !== 'XAG/USD').slice(0, 4)
     ];
     const items = tickerAssets.map((a) => {
       const up = a.changePct >= 0;

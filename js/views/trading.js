@@ -49,7 +49,7 @@
         <div class="banner banner-warn">
           ${TV.icon('shield', 16)}
           <div style="flex:1">
-            <strong>DEMO / VIRTUAL TRADING ONLY — NOT REAL MONEY</strong> — Live crypto &amp; gold prices stream from Binance WebSocket/API; silver uses simulated spot quotes.
+            <strong>DEMO / VIRTUAL TRADING ONLY — NOT REAL MONEY</strong> — Live crypto OHLCV streams from Binance Data Vision WS/API; gold &amp; silver stream live OHLCV from Bybit Linear WS/API.
             Real-money deposits and live orders are <strong>disabled (<code>403 REAL_MONEY_DISABLED</code>)</strong>. Every demo order requires manual confirmation.
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -130,7 +130,7 @@
 
         <!-- Main Terminal: Live Chart + Secure Order Ticket -->
         <div class="grid-dash" style="align-items:start">
-          <section class="panel">
+          <section class="panel" style="min-width:0;width:100%">
             <div class="panel-header">
               <div class="row" style="gap:8px">
                 <select id="tr-sym" class="select" style="width:auto;font-weight:700" aria-label="Trading instrument">
@@ -140,7 +140,9 @@
                 <strong class="mono" id="tr-live-px" style="font-size:15px">${TV.data.formatPrice(asset.price, asset.decimals)}</strong>
                 <span class="mono ${asset.changePct >= 0 ? 'text-bull' : 'text-bear'}" id="tr-live-chg" style="font-size:12.5px">${asset.changePct >= 0 ? '+' : ''}${asset.changePct.toFixed(2)}%</span>
               </div>
-              <div class="row" style="gap:8px">
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="tr-add-sl" style="display:none;border-color:rgba(239,68,68,0.5);color:var(--bear)" title="Add draggable Stop Loss line on chart">+ SL</button>
+                <button type="button" class="btn btn-sm" id="tr-add-tp" style="display:none;border-color:rgba(16,185,129,0.5);color:var(--bull)" title="Add draggable Take Profit line on chart">+ TP</button>
                 <button class="btn btn-sm btn-bull" id="tr-ai-analyze">${TV.icon('sparkle', 13)} AI Analyze</button>
                 <div class="seg-group">
                   ${['1m', '5m', '10m', '15m', '1H', '4H', '1D', '1W', '1M'].map((t) => `<button class="seg-btn ${tf === t ? 'active' : ''}" data-tr-tf="${t}" title="${t === '1M' ? '1 Month' : t === '1m' ? '1 Minute' : t}">${t}</button>`).join('')}
@@ -178,21 +180,21 @@
               </div>
 
               <div class="field">
-                <label for="tr-qty">Quantity (${asset.unit}) <span class="text-muted mono" style="font-size:11px" id="tr-avail-lbl">Avail: ${orderSide === 'BUY' ? TV.data.formatCurrency(snap.cash) : (snap.positions.find((p) => p.symbol === sym)?.qty.toFixed(4) || '0') + ' ' + asset.unit}</span></label>
+                <label for="tr-qty">Quantity (${asset.unit}) <span class="text-muted mono" style="font-size:11px" id="tr-avail-lbl">${orderSide === 'BUY' ? 'Avail: ' + TV.data.formatCurrency(snap.cash) : 'Margin: ' + TV.data.formatCurrency(snap.cash) + ' (Long: ' + (snap.positions.find((p) => p.symbol === sym && p.side !== 'SHORT')?.qty.toFixed(4) || '0') + ')'}</span></label>
                 <input id="tr-qty" class="input mono" type="number" step="any" min="0" placeholder="0.00" value="${suggestDefaultQty(asset, snap.cash)}" />
                 <div class="row" style="gap:5px;margin-top:2px">
                   ${[10, 25, 50, 100].map((pct) => `<button type="button" class="chip" style="padding:2px 8px;font-size:11px;flex:1;justify-content:center" data-qpct="${pct}">${pct === 100 ? 'Max' : pct + '%'}</button>`).join('')}
                 </div>
               </div>
 
-              <div class="grid-2" style="display:${orderSide === 'BUY' ? 'grid' : 'none'}">
+              <div class="grid-2" style="display:grid">
                 <div class="field">
-                  <label for="tr-sl">Stop Loss (opt)</label>
-                  <input id="tr-sl" class="input mono" type="number" step="any" placeholder="Recommended" />
+                  <label for="tr-sl">Stop Loss (${orderSide === 'SELL' ? 'above entry' : 'below entry'})</label>
+                  <input id="tr-sl" class="input mono" type="number" step="any" placeholder="${orderSide === 'SELL' ? 'Above entry' : 'Below entry'}" />
                 </div>
                 <div class="field">
-                  <label for="tr-tp">Take Profit (opt)</label>
-                  <input id="tr-tp" class="input mono" type="number" step="any" placeholder="Optional" />
+                  <label for="tr-tp">Take Profit (${orderSide === 'SELL' ? 'below entry' : 'above entry'})</label>
+                  <input id="tr-tp" class="input mono" type="number" step="any" placeholder="${orderSide === 'SELL' ? 'Below entry' : 'Above entry'}" />
                 </div>
               </div>
 
@@ -229,16 +231,122 @@
       </div>
     `;
 
-    // Initialize live candlestick chart
+    // Sync active position execution markers & draggable SL/TP1-TP3 lines directly onto the chart canvas
+    function syncChartPositionVisuals() {
+      if (!chartInst) return;
+      // Do NOT interrupt an active SL/TP drag operation during live price ticks
+      if (chartInst.state && chartInst.state.draggingLevel) {
+        chartInst.scheduleDraw();
+        return;
+      }
+      const curSym = TV.store.state.selectedSymbol;
+      const fresh = TV.trading.getPortfolioSnapshot();
+      const pos = fresh.positions.find((p) => p.symbol === curSym);
+      const slBtn = container.querySelector('#tr-add-sl');
+      const tpBtn = container.querySelector('#tr-add-tp');
+      if (pos && pos.qty > 0) {
+        const isShort = pos.side === 'SHORT';
+        chartInst.setLevels({
+          side: isShort ? 'SHORT' : 'LONG',
+          qty: pos.qty,
+          entry: pos.avgEntry,
+          stopLoss: pos.stopLoss || null,
+          tp1: pos.takeProfit || null,
+          tp2: pos.tp2 || null,
+          tp3: pos.tp3 || null
+        });
+        chartInst.setMarkers([{
+          time: pos.openedAt ? (typeof pos.openedAt === 'number' ? pos.openedAt : Date.parse(pos.openedAt)) : Date.now(),
+          price: pos.avgEntry,
+          side: isShort ? 'sell' : 'buy',
+          active: true,
+          label: `${isShort ? 'SHORT' : 'LONG'} ${pos.qty.toFixed(4)}`
+        }]);
+        if (slBtn) slBtn.style.display = pos.stopLoss ? 'none' : 'inline-flex';
+        if (tpBtn) tpBtn.style.display = pos.takeProfit ? 'none' : 'inline-flex';
+      } else {
+        chartInst.setLevels(null);
+        chartInst.setMarkers([]);
+        if (slBtn) slBtn.style.display = 'none';
+        if (tpBtn) tpBtn.style.display = 'none';
+      }
+    }
+
+    function executeInstantClose(targetSym) {
+      try {
+        const res = TV.trading.closePositionInstant(targetSym);
+        const sign = res.realizedPnL >= 0 ? '+' : '';
+        TV.store.toast(`Closed ${res.symbol} (${res.qty.toFixed(4)}) @ ${TV.data.formatPrice(res.fillPrice, targetSym)} · P&L ${sign}${TV.data.formatCurrency(res.realizedPnL)}`, res.realizedPnL >= 0 ? 'bull' : 'warn');
+        render(container);
+      } catch (err) {
+        TV.store.toast(err.message || 'Could not close position', 'bear');
+      }
+    }
+
+    // Initialize live candlestick chart with draggable SL/TP & clickable on-chart Close Trade pill
     const canvas = container.querySelector('#tr-canvas');
     chartInst = TV.chart.createChart(canvas, {
       symbol: sym, timeframe: tf, chartType: 'candlestick', height: 340,
-      overlays: { volume: true, ema20: true, sr: true }
+      overlays: { volume: true, ema20: true, sr: true },
+      onLevelChange: (key, price) => {
+        const curSym = TV.store.state.selectedSymbol;
+        const patch = key === 'stopLoss' ? { stopLoss: price }
+          : key === 'tp1' ? { takeProfit: price }
+          : key === 'tp2' ? { tp2: price }
+          : { tp3: price };
+        const updated = TV.trading.updatePositionLevels(curSym, patch);
+        if (updated) {
+          const lbl = key === 'stopLoss' ? 'Stop Loss' : key.toUpperCase();
+          // Keep order ticket SL/TP inputs synced live with on-chart drag updates
+          if (key === 'stopLoss') {
+            const slInp = container.querySelector('#tr-sl');
+            if (slInp) slInp.value = price === null ? '' : price;
+          } else if (key === 'tp1') {
+            const tpInp = container.querySelector('#tr-tp');
+            if (tpInp) tpInp.value = price === null ? '' : price;
+          }
+          TV.store.toast(price === null ? `Removed ${curSym} ${lbl}` : `Updated ${curSym} ${lbl} to ${TV.data.formatPrice(price, curSym)}`, 'info');
+          syncChartPositionVisuals();
+          renderTabContent(container);
+        }
+      },
+      onClosePosition: (targetSym) => {
+        executeInstantClose(targetSym);
+      }
     });
     if (TV.live && TV.live.isLiveSymbol(sym)) {
+      if (TV.live.setActiveStream) TV.live.setActiveStream(sym, tf);
       TV.live.loadCandles(sym, tf);
     }
 
+    const addSlBtn = container.querySelector('#tr-add-sl');
+    const addTpBtn = container.querySelector('#tr-add-tp');
+    if (addSlBtn) addSlBtn.onclick = () => {
+      const curSym = TV.store.state.selectedSymbol;
+      const a = TV.data.getAsset(curSym);
+      const pos = TV.trading.getPortfolioSnapshot().positions.find((p) => p.symbol === curSym);
+      const isShort = pos && pos.side === 'SHORT';
+      // Short SL sits ABOVE entry; Long SL sits BELOW entry
+      const slPrice = Number(((isShort ? a.price * 1.02 : a.price * 0.98)).toFixed(a.decimals));
+      TV.trading.updatePositionLevels(curSym, { stopLoss: slPrice });
+      TV.store.toast(`Added draggable ${isShort ? 'SHORT ' : ''}Stop Loss @ ${TV.data.formatPrice(slPrice, curSym)} — drag line vertically to adjust`, 'info');
+      syncChartPositionVisuals();
+      renderTabContent(container);
+    };
+    if (addTpBtn) addTpBtn.onclick = () => {
+      const curSym = TV.store.state.selectedSymbol;
+      const a = TV.data.getAsset(curSym);
+      const pos = TV.trading.getPortfolioSnapshot().positions.find((p) => p.symbol === curSym);
+      const isShort = pos && pos.side === 'SHORT';
+      // Short TP sits BELOW entry; Long TP sits ABOVE entry
+      const tpPrice = Number(((isShort ? a.price * 0.96 : a.price * 1.04)).toFixed(a.decimals));
+      TV.trading.updatePositionLevels(curSym, { takeProfit: tpPrice });
+      TV.store.toast(`Added draggable ${isShort ? 'SHORT ' : ''}Take Profit @ ${TV.data.formatPrice(tpPrice, curSym)} — drag line vertically to adjust`, 'bull');
+      syncChartPositionVisuals();
+      renderTabContent(container);
+    };
+
+    syncChartPositionVisuals();
     renderTabContent(container);
     updateTicketSummary(container);
 
@@ -288,17 +396,21 @@
         const params = { symbol: curSym, side: 'BUY', type: 'market', qty, mode: 'demo' };
         openConfirmModal(container, params, TV.trading.previewOrder(params));
       } else {
-        const pos = fresh.positions.find((p) => p.symbol === curSym);
-        if (!pos || pos.qty <= 0) {
-          TV.store.toast(`No open ${curSym} demo position to sell yet. Buy some first!`, 'warn');
+        // Direct Sell / Short allowed in Demo / Learning mode without prior LONG inventory!
+        const longPos = fresh.positions.find((p) => p.symbol === curSym && p.side !== 'SHORT');
+        const maxNotional = fresh.cash / (1 + TV.trading.FEE_RATE);
+        const effUsd = longPos ? Math.min(usdVal || longPos.qty * curAsset.price, longPos.qty * curAsset.price) : Math.min(usdVal, maxNotional);
+        if (effUsd <= 0) {
+          TV.store.toast('Insufficient virtual demo margin. Click "+ Add Demo Funds" above.', 'bear');
           return;
         }
-        const desiredQty = usdVal > 0 ? usdVal / curAsset.price : pos.qty;
-        const capped = Math.min(pos.qty, desiredQty);
-        const qty = Math.floor(capped * 1e6) / 1e6;
+        const rawQty = effUsd / curAsset.price;
+        const qty = longPos
+          ? Number(Math.min(longPos.qty, rawQty).toFixed(6))
+          : Number((rawQty >= 1 ? Math.floor(rawQty * 10000) / 10000 : Math.floor(rawQty * 1000000) / 1000000));
         orderSide = 'SELL';
         orderType = 'market';
-        const params = { symbol: curSym, side: 'SELL', type: 'market', qty: qty > 0 ? qty : pos.qty, mode: 'demo' };
+        const params = { symbol: curSym, side: 'SELL', type: 'market', qty: qty > 0 ? qty : 0.001, mode: 'demo' };
         openConfirmModal(container, params, TV.trading.previewOrder(params));
       }
     };
@@ -624,28 +736,42 @@
       body.innerHTML = `
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Symbol</th><th class="text-right">Qty</th><th class="text-right">Avg Entry</th><th class="text-right">Live Price</th><th class="text-right">SL / TP</th><th class="text-right">Unrealized P&L</th><th class="text-right">Action</th></tr></thead>
+            <thead><tr><th>Symbol</th><th>Side</th><th class="text-right">Qty</th><th class="text-right">Avg Entry</th><th class="text-right">Live Price</th><th class="text-right">SL / TP</th><th class="text-right">Unrealized P&L</th><th class="text-right">Action</th></tr></thead>
             <tbody>
               ${snap.positions.map((p) => `
-                <tr>
+                <tr class="clickable ${p.symbol === TV.store.state.selectedSymbol ? 'selected' : ''}" data-focus-pos="${p.symbol}" title="Click to focus ${p.symbol} markers & SL/TP on chart">
                   <td><strong>${p.symbol}</strong> ${p.isLive ? '<span class="badge badge-bull" style="font-size:9px;padding:1px 5px">LIVE</span>' : ''}</td>
+                  <td><span class="badge ${p.side === 'SHORT' ? 'badge-bear' : 'badge-bull'}" style="font-size:9.5px">${p.side || 'LONG'}</span></td>
                   <td class="text-right mono">${p.qty.toFixed(4)}</td>
                   <td class="text-right mono">${TV.data.formatPrice(p.avgEntry, p.decimals)}</td>
                   <td class="text-right mono"><strong>${TV.data.formatPrice(p.marketPrice, p.decimals)}</strong></td>
                   <td class="text-right mono text-secondary" style="font-size:11.5px">${p.stopLoss ? TV.data.formatPrice(p.stopLoss, p.decimals) : '—'} / ${p.takeProfit ? TV.data.formatPrice(p.takeProfit, p.decimals) : '—'}</td>
                   <td class="text-right mono ${p.pnl >= 0 ? 'text-bull' : 'text-bear'}"><strong>${TV.data.formatCurrency(p.pnl)}</strong><div style="font-size:10.5px">${p.pnl >= 0 ? '+' : ''}${p.pnlPct.toFixed(2)}%</div></td>
-                  <td class="text-right"><button class="btn btn-sm btn-bear" data-close-pos="${p.symbol}" data-close-qty="${p.qty}">Close</button></td>
+                  <td class="text-right"><button type="button" class="btn btn-sm btn-bear" data-close-pos="${p.symbol}">Close Trade</button></td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
         </div>
       `;
+      body.querySelectorAll('[data-focus-pos]').forEach((row) => {
+        row.onclick = (e) => {
+          if (e.target.closest('[data-close-pos]')) return;
+          TV.store.state.selectedSymbol = row.dataset.focusPos;
+          render(container);
+        };
+      });
       body.querySelectorAll('[data-close-pos]').forEach((b) => {
-        b.onclick = () => {
-          const params = { symbol: b.dataset.closePos, side: 'SELL', type: 'market', qty: Number(b.dataset.closeQty) };
-          const pv = TV.trading.previewOrder(params);
-          openConfirmModal(container, params, pv);
+        b.onclick = (e) => {
+          e.stopPropagation();
+          try {
+            const res = TV.trading.closePositionInstant(b.dataset.closePos);
+            const sign = res.realizedPnL >= 0 ? '+' : '';
+            TV.store.toast(`Closed ${res.symbol} (${res.qty.toFixed(4)}) @ ${TV.data.formatPrice(res.fillPrice, res.symbol)} · P&L ${sign}${TV.data.formatCurrency(res.realizedPnL)}`, res.realizedPnL >= 0 ? 'bull' : 'warn');
+            render(container);
+          } catch (err) {
+            TV.store.toast(err.message || 'Could not close position', 'bear');
+          }
         };
       });
     } else if (activeTab === 'open') {

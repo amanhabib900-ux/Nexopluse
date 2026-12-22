@@ -23,24 +23,33 @@ $Mime = @{
 try {
   while ($Listener.IsListening) {
     $Ctx = $Listener.GetContext()
-    $ReqPath = $Ctx.Request.Url.AbsolutePath.TrimStart('/')
-    if ([string]::IsNullOrWhiteSpace($ReqPath)) { $ReqPath = 'index.html' }
-    $FullPath = [System.IO.Path]::GetFullPath((Join-Path $Root $ReqPath))
+    try {
+      $ReqPath = $Ctx.Request.Url.AbsolutePath.TrimStart('/')
+      if ([string]::IsNullOrWhiteSpace($ReqPath)) { $ReqPath = 'index.html' }
+      $FullPath = [System.IO.Path]::GetFullPath((Join-Path $Root $ReqPath))
 
-    if (-not $FullPath.StartsWith($Root) -or -not (Test-Path $FullPath -PathType Leaf)) {
-      $Ctx.Response.StatusCode = 404
-      $Bytes = [System.Text.Encoding]::UTF8.GetBytes('Not Found')
-      $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+      if (-not $FullPath.StartsWith($Root) -or -not (Test-Path $FullPath -PathType Leaf)) {
+        $Ctx.Response.StatusCode = 404
+        $Bytes = [System.Text.Encoding]::UTF8.GetBytes('Not Found')
+        $Ctx.Response.ContentLength64 = $Bytes.Length
+        if ($Ctx.Request.HttpMethod -ne 'HEAD') {
+          $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+        }
+        $Ctx.Response.Close()
+        continue
+      }
+
+      $Ext = [System.IO.Path]::GetExtension($FullPath).ToLowerInvariant()
+      $Ctx.Response.ContentType = if ($Mime.ContainsKey($Ext)) { $Mime[$Ext] } else { 'application/octet-stream' }
+      $Bytes = [System.IO.File]::ReadAllBytes($FullPath)
+      $Ctx.Response.ContentLength64 = $Bytes.Length
+      if ($Ctx.Request.HttpMethod -ne 'HEAD') {
+        $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+      }
       $Ctx.Response.Close()
-      continue
+    } catch {
+      try { $Ctx.Response.Abort() } catch {}
     }
-
-    $Ext = [System.IO.Path]::GetExtension($FullPath).ToLowerInvariant()
-    $Ctx.Response.ContentType = if ($Mime.ContainsKey($Ext)) { $Mime[$Ext] } else { 'application/octet-stream' }
-    $Bytes = [System.IO.File]::ReadAllBytes($FullPath)
-    $Ctx.Response.ContentLength64 = $Bytes.Length
-    $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
-    $Ctx.Response.Close()
   }
 } finally {
   $Listener.Stop()

@@ -317,6 +317,117 @@
     }
   }
 
+  // Analyze Trade Engine panel state
+  let atRunning = false;
+  let atResult = null; // last runAnalyzeTrade() payload
+
+  function renderAnalyzeTradeCard() {
+    const esc = TV.store.escapeHtml;
+    const sym = TV.store.state.selectedSymbol;
+    const tf = TV.store.state.timeframe;
+
+    const head = `
+      <div class="panel-header" style="flex-wrap:wrap;gap:10px">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <span class="badge badge-info" style="font-size:10px">AI TRADING ENGINE</span>
+          <h2 class="panel-title" style="font-size:15.5px">Analyze Trade — ${esc(sym)} (${esc(tf)})</h2>
+        </div>
+        <button type="button" class="btn btn-bull" id="ai-analyze-trade-btn" ${atRunning ? 'disabled' : ''}>
+          ${atRunning ? '<span class="np-spinner" style="width:14px;height:14px;border-width:2px"></span> Analyzing…' : `${TV.icon('sparkle', 14)} Analyze Trade`}
+        </button>
+      </div>
+    `;
+
+    if (atRunning) {
+      return `
+        <section class="panel" style="border-left:4px solid #3b82f6">
+          ${head}
+          <div class="panel-body">
+            <div class="np-aia-loading">
+              <span class="np-spinner" aria-hidden="true"></span>
+              <div>
+                <strong>Fetching live ${esc(sym)} (${esc(tf)}) market data &amp; running AI analysis…</strong>
+                <div class="text-muted" style="font-size:11.5px">Checking candlestick patterns, RSI, MACD, EMA, SMA, Bollinger Bands, Volume &amp; Support/Resistance</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    if (!atResult) {
+      return `
+        <section class="panel" style="border-left:4px solid var(--border-default)">
+          ${head}
+          <div class="panel-body text-secondary" style="font-size:13px">
+            Click <strong>Analyze Trade</strong> to fetch fresh market data for <strong>${esc(sym)} (${esc(tf)})</strong> and receive an immediate <strong>LONG / SHORT</strong> terminal signal with Entry Price, Stop-Loss (SL), TP1 / TP2 / TP3, and Risk:Reward ≥ 1:2.
+          </div>
+        </section>
+      `;
+    }
+
+    if (!atResult.ok) {
+      return `
+        <section class="panel" style="border-left:4px solid var(--bear)">
+          ${head}
+          <div class="panel-body stack" style="gap:8px">
+            <div class="banner banner-bear" style="font-size:13px">${TV.icon('alert', 15)}<span><strong>Data Unavailable (WAIT):</strong> ${esc(atResult.error)}</span></div>
+            <div class="text-muted mono" style="font-size:11px">Checked at: ${esc(new Date(atResult.timestamp).toLocaleString())}</div>
+          </div>
+        </section>
+      `;
+    }
+
+    const r = atResult;
+    const dec = r.decimals;
+    const dirLabel = r.direction || (r.signal === 'SELL' ? 'SHORT' : 'LONG');
+    const sigCls = dirLabel === 'LONG' ? 'badge-bull' : 'badge-bear';
+    const borderCol = dirLabel === 'LONG' ? 'var(--bull)' : 'var(--bear)';
+    return `
+      <section class="panel" style="border-left:4px solid ${borderCol}">
+        ${head}
+        <div class="panel-body stack" style="gap:12px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <span class="badge ${sigCls}" style="font-size:13px;padding:4px 12px"><strong>${dirLabel}</strong></span>
+              <span class="badge ${r.isLive ? 'badge-bull' : 'badge-neutral'}">${esc(r.sourceLabel)}</span>
+              <span class="badge badge-info">Quality: ${esc(r.setupQuality || 'Good')}</span>
+              <span class="badge ${r.riskLevel === 'High' ? 'badge-bear' : r.riskLevel === 'Low' ? 'badge-bull' : 'badge-warn'}">Risk: ${esc(r.riskLevel || 'Moderate')}</span>
+              <span class="badge badge-neutral">${esc(r.trend)}</span>
+            </div>
+            <span class="text-muted mono" style="font-size:11px">Updated: ${esc(new Date(r.timestamp).toLocaleTimeString())}</span>
+          </div>
+
+          <div class="grid-4" style="gap:8px">
+            <div class="stat-card"><div class="stat-label">Asset / Pair</div><div class="stat-value mono" style="font-size:15px">${esc(r.asset)}</div><div class="mono text-secondary" style="font-size:12px">${TV.data.formatPrice(r.currentPrice, dec)} (${esc(r.timeframe)})</div></div>
+            <div class="stat-card"><div class="stat-label">Entry Price</div><div class="stat-value mono" style="font-size:15px">${TV.data.formatPrice(r.entry, dec)}</div><div class="text-muted" style="font-size:10.5px">${dirLabel} momentum</div></div>
+            <div class="stat-card"><div class="stat-label">Stop-Loss (SL)</div><div class="stat-value mono text-bear" style="font-size:15px">${TV.data.formatPrice(r.stopLoss, dec)}</div><div class="text-muted" style="font-size:10.5px">Strict invalidation</div></div>
+            <div class="stat-card"><div class="stat-label">Take-Profit Targets</div><div class="stat-value mono text-bull" style="font-size:13px">TP1 ${TV.data.formatPrice(r.tp1, dec)}<br/>TP2 ${TV.data.formatPrice(r.tp2 || r.tp1, dec)}${r.tp3 ? `<br/>TP3 ${TV.data.formatPrice(r.tp3, dec)}` : ''}</div><div class="mono text-secondary" style="font-size:10.5px">R:R ${esc(r.rrText)}</div></div>
+          </div>
+
+          <div style="background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);padding:10px 12px;font-size:12.5px">
+            <strong style="display:block;margin-bottom:5px">Terminal Signal Breakdown (${esc(r.asset)} · ${esc(r.timeframe)})</strong>
+            <ul style="margin:0;padding-left:18px;line-height:1.55">
+              ${r.explanation.map((line) => `<li>${esc(line)}</li>`).join('')}
+            </ul>
+          </div>
+
+          <div class="banner banner-warn" style="font-size:12px">
+            ${TV.icon('shield', 14)}
+            <span>${esc(r.riskWarning || 'Trading carries significant risk. Past performance does not guarantee future results. Manage your leverage and position sizing accordingly.')}</span>
+          </div>
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <span class="text-muted" style="font-size:11px">Risk:Reward ≥ 1:2 · Confidence ${r.confidence}%</span>
+            <div class="row" style="gap:6px">
+              <button type="button" class="btn btn-sm" id="at-copy-btn">Copy Analysis</button>
+              <button type="button" class="btn btn-sm btn-primary" id="at-calc-btn">${TV.icon('calc', 12)} Send to Risk Calc</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   function renderSimpleIdeaCard(idea) {
     const a = TV.data.getAsset(idea.symbol);
     const esc = TV.store.escapeHtml;
@@ -337,9 +448,9 @@
       <section class="panel" style="border-left:4px solid ${borderCol}">
         <div class="panel-header">
           <div class="row" style="gap:8px;flex-wrap:wrap">
-            <span class="badge badge-info" style="font-size:10px">STRICT MIN 1:3 R:R</span>
+            <span class="badge badge-info" style="font-size:10px">MIN 1:2 R:R</span>
             <span class="badge badge-bull" style="font-size:10.5px">FREE ANALYSIS</span>
-            <h2 class="panel-title" style="font-size:15.5px">${idea.suppressed ? 'Signal Check' : 'Simple Trade Idea'} — ${esc(idea.symbol)} (${esc(idea.timeframe)})</h2>
+            <h2 class="panel-title" style="font-size:15.5px">${esc(idea.direction)} Signal — ${esc(idea.symbol)} (${esc(idea.timeframe)})</h2>
             <span class="badge ${idea.isLive ? 'badge-bull' : 'badge-neutral'}" style="font-size:10px">${idea.isLive ? '● LIVE · ' + esc(idea.dataSource) : 'SIM'}</span>
           </div>
           <div class="row" style="gap:8px">
@@ -355,14 +466,14 @@
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
             ${idea.suppressed ? `
               <div class="level-box" style="border-top:2px solid var(--warn)">
-                <small>Signal Status</small>
-                <strong class="text-warn">SUPPRESSED</strong>
-                <div class="text-muted mono" style="font-size:10.5px">Min R:R 1:3.0 required</div>
+                <small>Decision</small>
+                <strong class="text-warn">WAIT</strong>
+                <div class="text-muted mono" style="font-size:10.5px">Min R:R 1:2.0 required</div>
               </div>
               <div class="level-box" style="border-top:2px solid var(--accent)">
                 <small>Calculated Best R:R</small>
                 <strong class="mono">1 : ${(idea.rr || 0).toFixed(2)}</strong>
-                <div class="text-bear mono" style="font-size:10.5px">Below 1:3.0 filter</div>
+                <div class="text-bear mono" style="font-size:10.5px">Below 1:2.0 target</div>
               </div>
               <div class="level-box" style="border-top:2px solid var(--bull)">
                 <small>Key Support</small>
@@ -376,9 +487,9 @@
               </div>
             ` : `
               <div class="level-box" style="border-top:2px solid var(--accent)">
-                <small>${idea.action === 'SELL' ? 'Sell Entry' : 'Buy Entry'}</small>
+                <small>${idea.direction} Entry</small>
                 <strong class="mono">${TV.data.formatPrice(idea.entry, a.decimals)}</strong>
-                <div class="text-muted mono" style="font-size:10.5px">${idea.direction} · PASSES 1:3</div>
+                <div class="text-muted mono" style="font-size:10.5px">${idea.direction} · R:R ≥ 1:2</div>
               </div>
               <div class="level-box" style="border-top:2px solid var(--bear)">
                 <small>Stop Loss (SL)</small>
@@ -451,6 +562,8 @@
       ${renderThreadsSidebarHtml()}
       <div class="ai-split-wrap ${btOpen ? 'bt-open' : ''}">
       <div class="stack">
+        <!-- Primary AI Analyze Trade Engine Card (BUY / SELL / WAIT) -->
+        ${renderAnalyzeTradeCard()}
         <!-- Free Simple Trade Idea Card -->
         ${renderSimpleIdeaCard(idea)}
 
@@ -653,6 +766,51 @@
           if (window.innerWidth < 1024) { btOpen = false; render(container); }
         };
       }
+    }
+
+    // Analyze Trade primary button (fresh API fetch + spinner + BUY/SELL/WAIT card + thread log)
+    const atBtn = container.querySelector('#ai-analyze-trade-btn');
+    if (atBtn) {
+      atBtn.onclick = async () => {
+        if (atRunning) return;
+        atRunning = true;
+        render(container);
+        try {
+          atResult = await TV.ai.runAnalyzeTrade(sym, tf);
+        } catch (err) {
+          atResult = {
+            ok: false,
+            error: err && err.message ? err.message : 'Unexpected analysis error.',
+            asset: sym,
+            timeframe: tf,
+            signal: 'WAIT',
+            timestamp: new Date().toISOString()
+          };
+        } finally {
+          atRunning = false;
+        }
+        render(container);
+      };
+    }
+    const atCopy = container.querySelector('#at-copy-btn');
+    if (atCopy && atResult && atResult.ok) {
+      atCopy.onclick = () => {
+        const txt = `${atResult.asset} (${atResult.timeframe}) | Signal: ${atResult.signal} | Price: ${atResult.currentPrice} | Entry: ${atResult.entry} | SL: ${atResult.stopLoss} | TP1: ${atResult.tp1}${atResult.tp2 ? ' / TP2: ' + atResult.tp2 : ''} | R:R: ${atResult.rrText} | Confidence: ${atResult.confidence}% | Trend: ${atResult.trend}\n${atResult.explanation.join('\n')}`;
+        navigator.clipboard?.writeText(txt).then(() => TV.store.toast('Copied Analyze Trade result', 'bull'));
+      };
+    }
+    const atCalc = container.querySelector('#at-calc-btn');
+    if (atCalc && atResult && atResult.ok) {
+      atCalc.onclick = () => {
+        TV.store.state.calcPrefill = {
+          symbol: atResult.asset,
+          direction: atResult.signal === 'SELL' ? 'Short' : 'Long',
+          entry: atResult.entry,
+          stopLoss: atResult.stopLoss,
+          takeProfit: atResult.tp2 || atResult.tp1
+        };
+        TV.app.navigate('calculator');
+      };
     }
 
     // Simple Trade Idea buttons (all safe, NONE execute trades automatically!)

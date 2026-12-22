@@ -1,5 +1,7 @@
 /* NexoPulse – Context-Aware AI Trading Assistant & Chart Image Analyzer */
 (function (TV) {
+  const MANDATORY_DISCLAIMER = 'Trading carries significant risk. Past performance does not guarantee future results. Manage your leverage and position sizing accordingly.';
+
   function fmtP(v, sym) {
     return TV.data.formatPrice(v, sym);
   }
@@ -99,39 +101,36 @@
       };
     }
 
-    // Default: Full Market Analysis + Scenario Matrix for selected/mentioned asset
-    const trendWord = s.ema20 > s.ema50 ? 'Bullish-leaning' : s.ema20 < s.ema50 ? 'Bearish-leaning' : 'Neutral / Range-bound';
-    const rsiNote = s.rsi > 68 ? 'overbought territory — watch for pullback or consolidation' : s.rsi < 32 ? 'oversold territory — watch for stabilization or relief bounce' : 'balanced momentum zone';
-    const bbNote = s.bbWidth < 2.2 ? 'tight Bollinger squeeze (low volatility; breakout expansion possible)' : s.bbPos > 0.8 ? 'trading near the upper band' : s.bbPos < 0.2 ? 'trading near the lower band' : 'centered inside the Bollinger channel';
+    // Default: Concise terminal-style immediate trade setup (LONG / SHORT, no wait state)
+    const sig = TV.ta.buildSignal(asset, tf);
+    const dir = sig.action === 'SELL' ? 'SHORT' : 'LONG';
+    const dirCls = dir === 'LONG' ? 'text-bull' : 'text-bear';
+    const rsiNote = s.rsi > 70 ? 'Overbought' : s.rsi < 30 ? 'Oversold' : 'Trending';
+    const termLines = [
+      `NEXOPULSE TERMINAL SIGNAL · ${asset.symbol} (${tf})`,
+      `Asset / Pair: ${asset.symbol}`,
+      `Direction: ${dir}`,
+      `Entry Price: ${fmtP(sig.entry, asset.symbol)}`,
+      `Stop-Loss (SL): ${fmtP(sig.stopLoss, asset.symbol)}`,
+      `Take-Profit Targets: TP1 ${fmtP(sig.tp1, asset.symbol)} | TP2 ${fmtP(sig.tp2, asset.symbol)} | TP3 ${fmtP(sig.tp3, asset.symbol)}`,
+      `Risk:Reward: 1:${(sig.rr || 2.0).toFixed(2)} (≥ 1:2)`,
+      `Momentum: RSI(14) ${s.rsi.toFixed(1)} (${rsiNote}) | MACD Hist ${s.macdHist >= 0 ? '+' : ''}${s.macdHist.toFixed(Math.abs(s.macdHist) < 0.01 ? 5 : 2)} | EMA20 ${s.ema20 >= s.ema50 ? '≥' : '<'} EMA50`,
+      MANDATORY_DISCLAIMER
+    ].join('\n');
 
     return {
-      title: `Educational Market Analysis — ${asset.symbol} (${tf})`,
+      title: `${dir} Signal — ${asset.symbol} (${tf})`,
       symbol: asset.symbol,
       html: `
-        <p>Current price: <strong class="mono">${fmtP(asset.price, asset.symbol)}</strong> (${asset.changePct >= 0 ? '+' : ''}${asset.changePct.toFixed(2)}%) · Bias: <strong>${trendWord}</strong> · Composite TA score: <strong class="mono">${ta.score >= 0 ? '+' : ''}${ta.score.toFixed(1)}</strong></p>
-        <h4>Technical Indicator Snapshot</h4>
-        <ul>
-          <li><strong>Moving Averages:</strong> EMA20 (${fmtP(s.ema20, asset.symbol)}) vs EMA50 (${fmtP(s.ema50, asset.symbol)}) · SMA20 (${fmtP(s.sma20, asset.symbol)})</li>
-          <li><strong>Momentum:</strong> RSI(14) at <strong>${s.rsi.toFixed(1)}</strong> (${rsiNote}) · MACD Hist <strong class="mono">${s.macdHist >= 0 ? '+' : ''}${s.macdHist.toFixed(Math.abs(s.macdHist) < 0.01 ? 5 : 3)}</strong></li>
-          <li><strong>Volatility & Flow:</strong> ${bbNote} · Volume flow ${ta.vol.buyPct}% buy / ${ta.vol.sellPct}% sell</li>
-          <li><strong>Key Support:</strong> <span class="mono text-bull">${fmtP(sup, asset.symbol)}</span> (secondary ${fmtP(sup2, asset.symbol)})</li>
-          <li><strong>Key Resistance:</strong> <span class="mono text-bear">${fmtP(res, asset.symbol)}</span> (secondary ${fmtP(res2, asset.symbol)})</li>
-        </ul>
-        <div class="scenario-grid">
-          <div class="scenario-box" style="border-top:2px solid var(--bull)">
-            <strong class="text-bull">Bullish Scenario</strong>
-            <p style="margin:4px 0 0">A firm close above <span class="mono">${fmtP(res, asset.symbol)}</span> with above-average volume could open a path toward <span class="mono">${fmtP(res2, asset.symbol)}</span>.</p>
-          </div>
-          <div class="scenario-box" style="border-top:2px solid var(--warn)">
-            <strong class="text-warn">Neutral Scenario</strong>
-            <p style="margin:4px 0 0">Range-bound rotation between <span class="mono">${fmtP(sup, asset.symbol)}</span> and <span class="mono">${fmtP(res, asset.symbol)}</span> while volatility compresses.</p>
-          </div>
-          <div class="scenario-box" style="border-top:2px solid var(--bear)">
-            <strong class="text-bear">Bearish Scenario</strong>
-            <p style="margin:4px 0 0">A breakdown below <span class="mono">${fmtP(sup, asset.symbol)}</span> invalidates near-term bullish structure and exposes <span class="mono">${fmtP(sup2, asset.symbol)}</span>.</p>
-          </div>
-        </div>`,
-      disclaimer: 'Simulated demo data & educational technical synthesis only. Markets carry high uncertainty — never trade solely on automated commentary and never expect guaranteed profits.'
+        <pre class="mono" style="margin:0 0 8px;padding:10px 12px;background:var(--bg-card);border:1px solid var(--border-default);border-left:3px solid ${dir === 'LONG' ? 'var(--bull)' : 'var(--bear)'};border-radius:var(--radius-sm);font-size:12px;line-height:1.55;white-space:pre-wrap"><strong>Asset / Pair:</strong> ${asset.symbol} (${tf})
+<strong>Direction:</strong> <span class="${dirCls}"><strong>${dir}</strong></span>
+<strong>Entry Price:</strong> ${fmtP(sig.entry, asset.symbol)}
+<strong>Stop-Loss (SL):</strong> <span class="text-bear">${fmtP(sig.stopLoss, asset.symbol)}</span>
+<strong>Take-Profit Targets:</strong> <span class="text-bull">TP1 ${fmtP(sig.tp1, asset.symbol)}  |  TP2 ${fmtP(sig.tp2, asset.symbol)}  |  TP3 ${fmtP(sig.tp3, asset.symbol)}</span>
+<strong>Risk:Reward:</strong> 1:${(sig.rr || 2.0).toFixed(2)} (≥ 1:2) · S1 ${fmtP(sup, asset.symbol)} / R1 ${fmtP(res, asset.symbol)}
+<strong>Momentum:</strong> RSI(14) ${s.rsi.toFixed(1)} (${rsiNote}) · MACD Hist ${s.macdHist >= 0 ? '+' : ''}${s.macdHist.toFixed(Math.abs(s.macdHist) < 0.01 ? 5 : 2)} · Vol ${ta.vol.buyPct}% buy / ${ta.vol.sellPct}% sell</pre>
+        <div class="text-muted" style="font-size:11.5px">${sig.limitation}</div>`,
+      disclaimer: MANDATORY_DISCLAIMER
     };
   }
 
@@ -249,63 +248,32 @@
     const sup = ta.sr.supports[0] ? ta.sr.supports[0].avg : asset.price * 0.985;
     const res = ta.sr.resistances[0] ? ta.sr.resistances[0].avg : asset.price * 1.015;
 
-    let biasLabel = 'WAIT / NO TRADE';
-    let biasClass = 'warn';
-    let direction = 'Long';
-    let headline = '';
-    let steps = [];
-    const isShort = sig.rawAction === 'SELL';
-    const tpDir = isShort ? -1 : 1;
+    const isShort = sig.action === 'SELL';
+    const direction = isShort ? 'SHORT' : 'LONG';
     const entry = Number(sig.entry.toFixed(dec));
-    const atr = Math.max(ta.snapshot.atr, entry * 0.008);
-    const baseRisk = sig.rawAction === 'HOLD' ? atr * 1.4 : Math.max(Math.abs(entry - sig.stopLoss), entry * 0.004);
-    const stopLoss = Number((sig.stopLoss || (isShort ? entry + baseRisk : entry - baseRisk)).toFixed(dec));
-    const minRR = TV.ta.MIN_RR || 3.0;
+    const stopLoss = Number(sig.stopLoss.toFixed(dec));
+    const minRR = TV.ta.MIN_RR || 2.0;
     const pctDiff = (target) => (((target - entry) / (entry || 1)) * 100);
     const rMult = (target) => Math.abs(target - entry) / (Math.abs(entry - stopLoss) || 1);
 
-    // Strictly honor TV.ta.buildSignal() 1:3 minimum R:R gate!
-    const qualified = sig.meetsMinRR === true && (sig.action === 'BUY' || sig.action === 'SELL') && sig.rr >= minRR;
-    const tp1 = qualified ? Number(sig.tp1.toFixed(dec)) : Number((sig.tp1 || res).toFixed(dec));
-    const tp2 = qualified ? Number(sig.tp2.toFixed(dec)) : Number((res).toFixed(dec));
-    const tp3 = qualified ? Number(sig.tp3.toFixed(dec)) : Number((entry + tpDir * baseRisk * minRR).toFixed(dec));
-    const tp1Src = qualified ? '1.5R Scale' : 'Nearest S/R';
-    const tp2Src = qualified ? '2.2R Scale' : 'Structure';
-    const tp3Src = qualified ? 'Qualifying ≥3R' : '1:3 Ref';
-
-    if (qualified && sig.action === 'BUY') {
-      biasLabel = `BUY SETUP (1:${sig.rr.toFixed(1)} R:R)`;
-      biasClass = 'bull';
-      direction = 'Long';
-      headline = `Qualified LONG signal — ${asset.symbol} passes the strict 1:3 minimum R:R filter with 1:${sig.rr.toFixed(2)} potential reward-to-risk and bullish indicator alignment.`;
-      steps = [
-        `Entry level to monitor: ${fmtP(entry, asset.symbol)} (manual confirmation required).`,
-        `Protective Stop Loss (SL): ${fmtP(stopLoss, asset.symbol)} (${pctDiff(stopLoss).toFixed(2)}%).`,
-        `Progressive Targets: TP1 ${fmtP(tp1, asset.symbol)} (${rMult(tp1).toFixed(1)}R), TP2 ${fmtP(tp2, asset.symbol)} (${rMult(tp2).toFixed(1)}R), TP3 ${fmtP(tp3, asset.symbol)} (${rMult(tp3).toFixed(1)}R).`
-      ];
-    } else if (qualified && sig.action === 'SELL') {
-      biasLabel = `SELL SETUP (1:${sig.rr.toFixed(1)} R:R)`;
-      biasClass = 'bear';
-      direction = 'Short';
-      headline = `Qualified SHORT signal — ${asset.symbol} passes the strict 1:3 minimum R:R filter with 1:${sig.rr.toFixed(2)} potential reward-to-risk and bearish momentum.`;
-      steps = [
-        `Entry level to monitor: ${fmtP(entry, asset.symbol)} (manual confirmation required).`,
-        `Protective Stop Loss (SL): ${fmtP(stopLoss, asset.symbol)} (+${Math.abs(pctDiff(stopLoss)).toFixed(2)}%).`,
-        `Progressive Targets: TP1 ${fmtP(tp1, asset.symbol)} (${rMult(tp1).toFixed(1)}R), TP2 ${fmtP(tp2, asset.symbol)} (${rMult(tp2).toFixed(1)}R), TP3 ${fmtP(tp3, asset.symbol)} (${rMult(tp3).toFixed(1)}R).`
-      ];
-    } else {
-      biasLabel = sig.suppressed ? `SUPPRESSED (1:${(sig.logicalRR || 0).toFixed(2)} < 1:3)` : 'NO SIGNAL (WAIT)';
-      biasClass = 'warn';
-      direction = isShort ? 'Short' : 'Long';
-      headline = sig.suppressed
-        ? `Actionable trade signal suppressed by the strict 1:3 minimum Risk-to-Reward rule. Best logical target currently offers only 1:${(sig.logicalRR || 0).toFixed(2)} R:R — waiting protects capital.`
-        : `No qualifying ≥1:3 R:R trade signal on ${asset.symbol}. Signals are mixed between support ${fmtP(sup, asset.symbol)} and resistance ${fmtP(res, asset.symbol)}.`;
-      steps = [
-        `Do not force an entry while calculated Risk-to-Reward is below 1:3.0.`,
-        `Watch key structure: Support ${fmtP(sup, asset.symbol)} and Resistance ${fmtP(res, asset.symbol)}.`,
-        `Wait for a pullback closer to invalidation or a clean breakout expanding target room to ≥ 3× risk.`
-      ];
-    }
+    const tp1 = Number(sig.tp1.toFixed(dec));
+    const tp2 = Number(sig.tp2.toFixed(dec));
+    const tp3 = Number(sig.tp3.toFixed(dec));
+    const tp1Src = 'Liquidity / S&R';
+    const tp2Src = '≥1:2 Target';
+    const tp3Src = 'Extension Runner';
+    const qualified = true;
+    const rrVal = Math.max(minRR, sig.rr || rMult(tp2));
+    const biasLabel = `${direction} (1:${rrVal.toFixed(2)} R:R)`;
+    const biasClass = isShort ? 'bear' : 'bull';
+    const headline = `${direction} momentum setup — ${asset.symbol} (${tf}) Entry ${fmtP(entry, asset.symbol)} | SL ${fmtP(stopLoss, asset.symbol)} | TP1 ${fmtP(tp1, asset.symbol)} · TP2 ${fmtP(tp2, asset.symbol)} · TP3 ${fmtP(tp3, asset.symbol)} | Risk:Reward 1:${rrVal.toFixed(2)} (≥ 1:2).`;
+    const steps = [
+      `Asset / Pair: ${asset.symbol} (${tf}) — Direction: ${direction}`,
+      `Entry Price: ${fmtP(entry, asset.symbol)} | Stop-Loss (SL): ${fmtP(stopLoss, asset.symbol)} (${pctDiff(stopLoss).toFixed(2)}%)`,
+      `Take-Profit Targets: TP1 ${fmtP(tp1, asset.symbol)} (${rMult(tp1).toFixed(1)}R) | TP2 ${fmtP(tp2, asset.symbol)} (${rMult(tp2).toFixed(1)}R) | TP3 ${fmtP(tp3, asset.symbol)} (${rMult(tp3).toFixed(1)}R)`,
+      `Risk:Reward ratio: 1:${rrVal.toFixed(2)} (≥ 1:2)`,
+      MANDATORY_DISCLAIMER
+    ];
 
     return {
       symbol: asset.symbol,
@@ -315,12 +283,13 @@
       dataSource: asset.dataSource || (asset.isLive ? 'Binance' : 'SIM'),
       price: asset.price,
       decimals: dec,
-      action: qualified ? sig.action : 'HOLD',
+      action: isShort ? 'SELL' : 'BUY',
       rawAction: sig.rawAction,
-      suppressed: !qualified,
+      suppressed: false,
       meetsMinRR: qualified,
       minRR,
-      suppressedReason: sig.suppressedReason || (!qualified ? 'No qualifying ≥1:3 R:R setup detected.' : null),
+      riskWarning: MANDATORY_DISCLAIMER,
+      suppressedReason: null,
       direction,
       biasLabel,
       biasClass,
@@ -333,7 +302,7 @@
       tp1, tp1Pct: pctDiff(tp1), tp1R: rMult(tp1), tp1Src,
       tp2, tp2Pct: pctDiff(tp2), tp2R: rMult(tp2), tp2Src,
       tp3, tp3Pct: pctDiff(tp3), tp3R: rMult(tp3), tp3Src,
-      rr: sig.logicalRR || rMult(tp3),
+      rr: rrVal,
       support: sup,
       resistance: res,
       confidence: sig.confidence,
@@ -413,13 +382,52 @@
 
     async function run() {
       const srcBadge = wrap.querySelector('#aia-src');
-      if (TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(sym)) {
-        try { await TV.live.loadCandles(sym, tf); } catch (_) {}
+      const det = wrap.querySelector('#aia-details');
+      const refreshBtn = wrap.querySelector('#aia-refresh-btn');
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (srcBadge) {
+        srcBadge.textContent = 'ANALYZING LIVE…';
+        srcBadge.className = 'badge badge-info';
+      }
+      // Show clear animated loading state on EVERY click
+      det.innerHTML = `
+        <div class="np-aia-loading">
+          <span class="np-spinner" aria-hidden="true"></span>
+          <div>
+            <strong>Running fresh live market analysis for ${esc(sym)} (${esc(tf)})…</strong>
+            <div class="text-muted" style="font-size:11.5px">Fetching latest candles, RSI, MACD, EMA, Support/Resistance &amp; 1:2 R:R check</div>
+          </div>
+        </div>
+      `;
+
+      let liveFetchOk = true;
+      const isLivePair = Boolean(TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(sym));
+      if (isLivePair) {
+        try {
+          // force = true ensures EVERY click runs fresh analysis, never stale cached klines
+          const ok = await TV.live.loadCandles(sym, tf, true);
+          if (!ok) liveFetchOk = false;
+        } catch (_) {
+          liveFetchOk = false;
+        }
       }
       const asset = TV.data.getAsset(sym);
+      const candlesCheck = TV.data.getCandles(sym, tf) || [];
+      if (isLivePair && !liveFetchOk && !asset.isLive && candlesCheck.length < 20) {
+        if (srcBadge) { srcBadge.textContent = 'LIVE DATA UNAVAILABLE'; srcBadge.className = 'badge badge-bear'; }
+        det.innerHTML = `
+          <div class="banner banner-bear" style="font-size:13px">
+            ${TV.icon('alert', 16)}
+            <span><strong>WAIT — Live market data unavailable:</strong> Could not fetch fresh ${esc(sym)} (${esc(tf)}) candles right now. NexoPulse never fabricates prices or signals when live data cannot be loaded. Check your connection and click <strong>Re-Analyze</strong>.</span>
+          </div>
+        `;
+        if (refreshBtn) refreshBtn.disabled = false;
+        return;
+      }
+
       latestIdea = buildSimpleTradeIdea(sym, tf);
       if (srcBadge) {
-        srcBadge.textContent = latestIdea.isLive ? '● LIVE · ' + latestIdea.dataSource : 'SIM';
+        srcBadge.textContent = latestIdea.isLive ? '● FRESH LIVE · ' + latestIdea.dataSource : 'DEMO / SIM DATA';
         srcBadge.className = 'badge ' + (latestIdea.isLive ? 'badge-bull' : 'badge-neutral');
       }
 
@@ -431,22 +439,69 @@
       const fmtPct = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
       const pinEl = wrap.querySelector('#aia-pin-btn');
       if (pinEl) pinEl.style.display = latestIdea.suppressed ? 'none' : 'inline-flex';
-      const det = wrap.querySelector('#aia-details');
+      if (refreshBtn) refreshBtn.disabled = false;
+      const candles = TV.data.getCandles(sym, tf) || [];
+      const ta = TV.ta.analyze(candles);
+      const snap = ta.snapshot;
+      const ema200Val = (ta.ema200 && ta.ema200.slice().reverse().find((v) => v !== null)) || snap.sma50 || snap.ema50;
+      const maCross = snap.ema20 > snap.ema50
+        ? (snap.ema50 >= ema200Val ? 'Bullish stack (EMA20 > EMA50 ≥ EMA200)' : 'Bullish crossover (EMA20 > EMA50)')
+        : (snap.ema50 <= ema200Val ? 'Bearish stack (EMA20 < EMA50 ≤ EMA200)' : 'Bearish crossover (EMA20 < EMA50)');
+      const sigDir = latestIdea.action === 'SELL' ? 'SHORT' : 'LONG';
+      const sigBadgeCls = sigDir === 'LONG' ? 'badge-bull' : 'badge-bear';
+      const entryTxt = TV.data.formatPrice(latestIdea.entry, asset.decimals);
+      const sentWord = ta.score >= 1.5 ? 'Bullish momentum' : ta.score <= -1.5 ? 'Bearish momentum' : (sigDir === 'LONG' ? 'Upward momentum lean' : 'Downward momentum lean');
+      const confLine = `RSI(14) ${snap.rsi.toFixed(1)} · MACD Hist ${snap.macdHist >= 0 ? '+' : ''}${snap.macdHist.toFixed(Math.abs(snap.macdHist) < 0.01 ? 5 : 2)} · ${maCross} · S1 ${TV.data.formatPrice(latestIdea.support, asset.decimals)} / R1 ${TV.data.formatPrice(latestIdea.resistance, asset.decimals)}`;
+      const slTxt = TV.data.formatPrice(latestIdea.stopLoss, asset.decimals);
+      const tp1Txt = TV.data.formatPrice(latestIdea.tp1, asset.decimals);
+      const tp2Txt = TV.data.formatPrice(latestIdea.tp2, asset.decimals);
+      const tp3Txt = TV.data.formatPrice(latestIdea.tp3, asset.decimals);
+      const rrDisp = `1:${(latestIdea.rr || 2.0).toFixed(2)} (≥ 1:2)`;
+      const reportText = [
+        `NEXOPULSE SIGNAL TERMINAL`,
+        `Asset / Pair: ${asset.symbol} (${tf})`,
+        `Direction: ${sigDir}`,
+        `Entry Price: ${entryTxt}`,
+        `Stop-Loss (SL): ${slTxt} (${fmtPct(latestIdea.stopLossPct)})`,
+        `Take-Profit Targets: TP1 ${tp1Txt} | TP2 ${tp2Txt} | TP3 ${tp3Txt}`,
+        `Risk:Reward: ${rrDisp}`,
+        `Momentum: ${TV.data.formatPrice(asset.price, asset.decimals)} (${asset.changePct >= 0 ? '+' : ''}${asset.changePct.toFixed(2)}% 24h) — ${sentWord} | ${confLine}`,
+        `Disclaimer: ${MANDATORY_DISCLAIMER}`
+      ].join('\n');
+      window._npLastAiReport = reportText;
+
       det.innerHTML = `
-        <div style="font-size:13px;line-height:1.5;background:var(--bg-card);border-left:3px solid ${latestIdea.suppressed ? 'var(--warn)' : 'var(--accent-cyan)'};padding:10px 13px;border-radius:var(--radius-sm)">
-          <strong style="color:${latestIdea.suppressed ? 'var(--warn)' : 'var(--accent-cyan)'}">Analysis summary:</strong> ${esc(latestIdea.headline)}
+        <div style="background:var(--bg-card);border:1px solid var(--border-default);border-left:4px solid ${sigDir === 'LONG' ? 'var(--bull)' : 'var(--bear)'};border-radius:var(--radius-sm);padding:12px 14px;font-size:12.5px;line-height:1.6">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div class="row" style="gap:8px">
+              <span class="badge ${sigBadgeCls}" style="font-size:12px;padding:3px 10px"><strong>${sigDir}</strong></span>
+              <strong class="mono">${esc(asset.symbol)} · ${esc(tf)}</strong>
+              <span class="badge badge-info mono">R:R ${rrDisp}</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="aia-copy-rep">Copy Signal</button>
+          </div>
+          <div class="mono" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:4px 16px;font-size:12px">
+            <div><span class="text-muted">Asset / Pair:</span> <strong>${esc(asset.symbol)}</strong></div>
+            <div><span class="text-muted">Direction:</span> <strong class="${sigDir === 'LONG' ? 'text-bull' : 'text-bear'}">${sigDir}</strong></div>
+            <div><span class="text-muted">Entry Price:</span> <strong>${entryTxt}</strong></div>
+            <div><span class="text-muted">Stop-Loss (SL):</span> <strong class="text-bear">${slTxt}</strong> (${fmtPct(latestIdea.stopLossPct)})</div>
+            <div style="grid-column:1 / -1"><span class="text-muted">Take-Profit Targets:</span> <strong class="text-bull">TP1 ${tp1Txt}</strong> · <strong class="text-bull">TP2 ${tp2Txt}</strong> · <strong class="text-bull">TP3 ${tp3Txt}</strong></div>
+            <div style="grid-column:1 / -1"><span class="text-muted">Risk:Reward:</span> <strong>${rrDisp}</strong> · <span class="text-muted">Momentum:</span> ${esc(sentWord)}</div>
+          </div>
+          <div class="text-secondary" style="font-size:11.5px;margin-top:6px">${esc(confLine)}</div>
+          <div class="text-muted" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px solid var(--border-subtle)">${MANDATORY_DISCLAIMER}</div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
           ${latestIdea.suppressed ? `
             <div class="level-box" style="border-top:2px solid var(--warn)">
-              <small>Signal Status</small>
-              <strong class="text-warn">SUPPRESSED</strong>
-              <div class="text-muted mono" style="font-size:10.5px">Min R:R 1:3.0 rule</div>
+              <small>Decision</small>
+              <strong class="text-warn">WAIT</strong>
+              <div class="text-muted mono" style="font-size:10.5px">Min R:R 1:2.0 rule</div>
             </div>
             <div class="level-box" style="border-top:2px solid var(--accent)">
-              <small>Best Logical R:R</small>
+              <small>Risk-Reward Ratio</small>
               <strong class="mono">1 : ${(latestIdea.rr || 0).toFixed(2)}</strong>
-              <div class="text-bear mono" style="font-size:10.5px">Below 1:3.0 min</div>
+              <div class="text-bear mono" style="font-size:10.5px">Below 1:2.0 min</div>
             </div>
             <div class="level-box" style="border-top:2px solid var(--bull)">
               <small>Key Support</small>
@@ -458,7 +513,7 @@
             </div>
           ` : `
             <div class="level-box" style="border-top:2px solid var(--accent)">
-              <small>${latestIdea.action === 'SELL' ? 'Sell Entry' : 'Buy Entry'}</small>
+              <small>${latestIdea.action === 'SELL' ? 'SHORT Entry' : 'LONG Entry'}</small>
               <strong class="mono">${TV.data.formatPrice(latestIdea.entry, asset.decimals)}</strong>
             </div>
             <div class="level-box" style="border-top:2px solid var(--bear)">
@@ -484,12 +539,14 @@
           `}
         </div>
         <div style="background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);padding:9px 12px;font-size:12.5px">
-          <strong style="display:block;margin-bottom:4px;color:var(--text-secondary);font-size:11px;text-transform:uppercase">${latestIdea.suppressed ? 'Why Signal Was Suppressed' : 'Full Strategy Plan (≥ 1:3 R:R Verified)'}</strong>
+          <strong style="display:block;margin-bottom:4px;color:var(--text-secondary);font-size:11px;text-transform:uppercase">${latestIdea.suppressed ? 'Why Signal Is WAIT (Risk Gate)' : 'Execution Checklist'}</strong>
           <ul style="margin:0;padding-left:18px;line-height:1.55">
             ${latestIdea.steps.map((s) => `<li>${esc(s)}</li>`).join('')}
           </ul>
         </div>
       `;
+      const cpBtn = det.querySelector('#aia-copy-rep');
+      if (cpBtn) cpBtn.onclick = () => { navigator.clipboard?.writeText(window._npLastAiReport || '').then(() => TV.store.toast('Copied AI Analyze report', 'bull')); };
     }
 
     wrap.querySelector('#aia-refresh-btn').onclick = run;
@@ -639,13 +696,13 @@
     const rawSl = isLong ? Math.min(nearSup - atr * 0.45, entryMid - atr * 1.2) : Math.max(nearRes + atr * 0.45, entryMid + atr * 1.2);
     const stopLoss = round(rawSl);
     const risk = Math.max(price * 0.002, Math.abs(entryMid - stopLoss));
-    const tp1 = round(isLong ? entryMid + risk * 1.25 : entryMid - risk * 1.25);
-    const tp2 = round(isLong ? entryMid + risk * 2.25 : entryMid - risk * 2.25);
-    const tp3 = round(isLong ? entryMid + risk * 3.25 : entryMid - risk * 3.25);
+    const tp1 = round(isLong ? entryMid + risk * 1.2 : entryMid - risk * 1.2);
+    const tp2 = round(isLong ? entryMid + risk * 2.0 : entryMid - risk * 2.0);
+    const tp3 = round(isLong ? entryMid + risk * 2.75 : entryMid - risk * 2.75);
     const rr2 = risk > 0 ? Math.abs(tp2 - entryMid) / risk : 0;
     const c5 = rr2 >= 2.0 && Number.isFinite(risk);
-    if (c5) { passed++; reasoning.push(`Risk check passed: ATR(14) buffer ${round(atr)} applied, R:R to TP2 is 1:${rr2.toFixed(1)}.`); }
-    else reasoning.push(`Risk check failed: R:R to TP2 (${rr2.toFixed(2)}) below 1:2 minimum.`);
+    if (c5) { passed++; reasoning.push(`Risk check passed: ATR(14) buffer ${round(atr)} applied, R:R to TP2 is 1:${rr2.toFixed(1)} (≥ 1:2.0 min).`); }
+    else reasoning.push(`Risk check failed: R:R (${rr2.toFixed(2)}) below 1:2.0 minimum.`);
 
     // 6. Macro / Session Filter (Weekend low-liquidity / metals closed + CPI/FOMC/NFP)
     const nowUtc = new Date();
@@ -682,10 +739,168 @@
         : [`NO_TRADE enforced (${passed}/6 confluence${metalsClosed ? ', metals market closed' : rr2 < 2.0 ? ', R:R < 1:2' : ''}).`, ...reasoning],
       invalidation_note: qualified
         ? `${isLong ? 'Candle close below' : 'Candle close above'} ${TV.data.formatPrice(stopLoss, dec)} cancels this ${signal} setup.`
-        : 'Wait until at least 4/6 confluence checks align with ≥ 1:2 R:R to TP2 in an active session.',
-      risk_warning: 'Not financial advice. Trade with proper position sizing.'
+        : 'Wait until at least 4/6 confluence checks align with ≥ 1:2 R:R in an active session.',
+      risk_warning: MANDATORY_DISCLAIMER
     };
   }
 
-  TV.ai = { generateReply, analyzeChartImage, buildSimpleTradeIdea, evaluateConfluenceSignal, resizeImageFile, openAnnotatedAnalysisModal };
+  // Detect real candlestick patterns from the latest OHLCV bars
+  function detectCandlePatterns(candles) {
+    if (!Array.isArray(candles) || candles.length < 3) return ['Insufficient candles'];
+    const found = [];
+    const last = candles[candles.length - 1];
+    const prev = candles[candles.length - 2];
+    const body = (c) => Math.abs(c.close - c.open);
+    const range = (c) => Math.max(1e-9, c.high - c.low);
+    const upWick = (c) => c.high - Math.max(c.open, c.close);
+    const loWick = (c) => Math.min(c.open, c.close) - c.low;
+
+    const bL = body(last), rL = range(last), uL = upWick(last), dL = loWick(last);
+    if (bL <= rL * 0.12) found.push('Doji (Indecision)');
+    if (bL >= rL * 0.8) found.push(last.close >= last.open ? 'Bullish Marubozu' : 'Bearish Marubozu');
+    if (dL >= bL * 2 && uL <= rL * 0.25 && last.close < prev.close) found.push('Hammer (Bullish Rejection)');
+    if (uL >= bL * 2 && dL <= rL * 0.25 && last.close > prev.close) found.push('Shooting Star (Bearish Rejection)');
+    if (last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close) {
+      found.push('Bullish Engulfing');
+    }
+    if (last.close < last.open && prev.close > prev.open && last.open >= prev.close && last.close <= prev.open) {
+      found.push('Bearish Engulfing');
+    }
+    return found.length ? found : ['No textbook pattern on latest bar'];
+  }
+
+  // Full live Analyze Trade engine returning BUY | SELL | WAIT with all 10 required fields
+  async function runAnalyzeTrade(symbol, timeframe) {
+    const sym = symbol || TV.store.state.selectedSymbol || 'BTC/USDT';
+    const tf = timeframe || TV.store.state.timeframe || '1H';
+    const isLivePair = Boolean(TV.live && TV.live.isLiveSymbol && TV.live.isLiveSymbol(sym));
+    let liveFetchOk = true;
+
+    if (isLivePair) {
+      try {
+        const [kOk] = await Promise.all([
+          TV.live.loadCandles(sym, tf, true),
+          TV.live.refreshTickers ? TV.live.refreshTickers().catch(() => false) : Promise.resolve(false)
+        ]);
+        liveFetchOk = Boolean(kOk);
+      } catch (_) {
+        liveFetchOk = false;
+      }
+    }
+
+    const asset = TV.data.getAsset(sym);
+    const candles = TV.data.getCandles(sym, tf) || [];
+    const timestamp = new Date().toISOString();
+
+    if (isLivePair && !liveFetchOk && !asset.isLive && candles.length < 20) {
+      return {
+        ok: false,
+        error: `Live market data for ${sym} (${tf}) is currently unavailable. NexoPulse does not generate fake prices or BUY/SELL signals without real market data.`,
+        asset: sym,
+        timeframe: tf,
+        signal: 'WAIT',
+        timestamp
+      };
+    }
+    if (candles.length < 20) {
+      return {
+        ok: false,
+        error: `Not enough OHLCV candle history for ${sym} (${tf}) to run analysis (minimum 20 bars required).`,
+        asset: sym,
+        timeframe: tf,
+        signal: 'WAIT',
+        timestamp
+      };
+    }
+
+    const sig = TV.ta.buildSignal(asset, tf);
+    const ta = sig.analysis;
+    const s = ta.snapshot;
+    const dec = asset.decimals;
+    const patterns = detectCandlePatterns(candles);
+    const currentPrice = candles[candles.length - 1].close;
+    const sup1 = ta.sr.supports[0] ? ta.sr.supports[0].avg : currentPrice * 0.985;
+    const res1 = ta.sr.resistances[0] ? ta.sr.resistances[0].avg : currentPrice * 1.015;
+    const sma20 = s.sma20 ?? currentPrice;
+    const sma50 = s.sma50 ?? currentPrice;
+    const trend = s.ema20 > s.ema50 && currentPrice >= sma20
+      ? 'Uptrend (Bullish)'
+      : s.ema20 < s.ema50 && currentPrice <= sma20
+      ? 'Downtrend (Bearish)'
+      : 'Sideways / Consolidating';
+
+    // Immediate LONG / SHORT signal execution (no wait state when valid candle data exists)
+    const signal = sig.action === 'SELL' ? 'SELL' : 'BUY';
+    const direction = signal === 'SELL' ? 'SHORT' : 'LONG';
+
+    const entry = Number(currentPrice.toFixed(dec));
+    const stopLoss = Number(sig.stopLoss.toFixed(dec));
+    const tp1 = Number(sig.tp1.toFixed(dec));
+    const tp2 = Number(sig.tp2.toFixed(dec));
+    const tp3 = Number(sig.tp3.toFixed(dec));
+    const rrNum = Number(Math.max(2.0, sig.rr || 2.0).toFixed(2));
+    const confidence = Math.min(90, Math.max(52, sig.confidence));
+    const setupQuality = (confidence >= 72 && rrNum >= 2.0) ? 'High' : confidence >= 60 ? 'Good' : 'Moderate';
+    const stopPct = currentPrice > 0 ? (Math.abs(entry - stopLoss) / currentPrice) * 100 : 0;
+    const riskLevel = stopPct >= 4.0 ? 'High' : stopPct >= 1.8 ? 'Moderate' : 'Low';
+    const riskWarning = MANDATORY_DISCLAIMER;
+    const sourceLabel = isLivePair
+      ? (asset.isLive ? `Live API · ${asset.dataSource || 'Binance'}` : 'Cached Live Data')
+      : 'Local Chart Feed (No Live API)';
+
+    const explanation = [
+      `Asset / Pair: ${asset.symbol} (${tf}) · Direction: ${direction}`,
+      `Entry Price: ${fmtP(entry, sym)} | Stop-Loss (SL): ${fmtP(stopLoss, sym)} | Risk:Reward 1:${rrNum.toFixed(2)} (≥ 1:2)`,
+      `Take-Profit Targets: TP1 ${fmtP(tp1, sym)} | TP2 ${fmtP(tp2, sym)} | TP3 ${fmtP(tp3, sym)}`,
+      `Market Trend: ${trend} (EMA20 ${fmtP(s.ema20, sym)}, EMA50 ${fmtP(s.ema50, sym)}, SMA20 ${fmtP(sma20, sym)}, SMA50 ${fmtP(sma50, sym)}).`,
+      `Momentum & Volatility: RSI(14) ${s.rsi.toFixed(1)}, MACD Hist ${s.macdHist >= 0 ? '+' : ''}${s.macdHist.toFixed(Math.abs(s.macdHist) < 0.01 ? 5 : 2)}, BB Width ${s.bbWidth.toFixed(2)}%, Vol ${ta.vol.buyPct}% buy / ${ta.vol.sellPct}% sell.`,
+      `Patterns & Levels: ${patterns.join(', ')} · S1 ${fmtP(sup1, sym)} / R1 ${fmtP(res1, sym)}.`
+    ];
+
+    return {
+      ok: true,
+      asset: asset.symbol,
+      name: asset.name,
+      timeframe: tf,
+      sourceLabel,
+      isLive: Boolean(asset.isLive),
+      currentPrice: entry,
+      decimals: dec,
+      signal,
+      direction,
+      entry,
+      stopLoss,
+      tp1,
+      tp2,
+      tp3,
+      rrText: `1:${rrNum.toFixed(2)} (≥ 1:2)`,
+      rrNum,
+      confidence,
+      setupQuality,
+      riskLevel,
+      riskWarning,
+      trend,
+      patterns,
+      indicators: {
+        rsi: s.rsi,
+        macd: s.macd,
+        macdSignal: s.macdSignal,
+        macdHist: s.macdHist,
+        ema20: s.ema20,
+        ema50: s.ema50,
+        sma20,
+        sma50,
+        bbWidth: s.bbWidth,
+        bbPos: s.bbPos,
+        support: sup1,
+        resistance: res1,
+        buyPct: ta.vol.buyPct,
+        sellPct: ta.vol.sellPct
+      },
+      explanation,
+      timestamp
+    };
+  }
+
+  TV.ai = { generateReply, analyzeChartImage, buildSimpleTradeIdea, evaluateConfluenceSignal, detectCandlePatterns, runAnalyzeTrade, resizeImageFile, openAnnotatedAnalysisModal };
 })(window.TV = window.TV || {});

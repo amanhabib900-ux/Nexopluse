@@ -403,6 +403,7 @@
 
   function autoTrendline(candles, lookback) {
     const n = candles.length;
+    if (!n) return null;
     const len = Math.min(lookback || 70, n);
     const start = n - len;
     const slice = candles.slice(start);
@@ -605,7 +606,7 @@
     };
   }
 
-  const MIN_RR = 3.0;
+  const MIN_RR = 2.0;
 
   function buildSignal(asset, timeframe) {
     const candles = TV.data.getCandles(asset.symbol, timeframe || '4H');
@@ -627,83 +628,75 @@
     let meetsMinRR = false;
     let finalAction = rawAction;
 
-    // Pick logical target from structure (furthest valid S/R cluster or Fib 1.618/2.0 extension of swing)
-    const swingRange = a.fib ? Math.max(a.fib.high - a.fib.low, atrVal * 2) : atrVal * 3;
+    // Determine immediate momentum direction (no wait state when real market data is present)
+    const momBias = a.score > 0 ? 1 : a.score < 0 ? -1
+      : (a.snapshot.macdHist > 0 ? 1 : a.snapshot.macdHist < 0 ? -1
+        : (a.snapshot.ema20 >= a.snapshot.ema50 ? 1 : -1));
+    const dirAction = rawAction === 'BUY' ? 'BUY' : rawAction === 'SELL' ? 'SELL' : (momBias >= 0 ? 'BUY' : 'SELL');
+    const isBuy = dirAction === 'BUY';
 
-    if (rawAction === 'BUY') {
-      const nearSup = a.sr.supports[0] ? a.sr.supports[0].avg : price - atrVal * 1.6;
-      stopLoss = Number(Math.min(price - atrVal * 1.0, Math.max(price - atrVal * 2.4, nearSup - atrVal * 0.2)).toFixed(dec));
+    // Pick logical target from structure (key liquidity / S/R clusters + Fib extension)
+    const swingRange = a.fib ? Math.max(a.fib.high - a.fib.low, atrVal * 2) : atrVal * 3;
+    const isModerateMomentum = Math.abs(a.score) < 1.5;
+
+    if (isBuy) {
+      const nearSup = a.sr.supports[0] ? a.sr.supports[0].avg : price - atrVal * 1.4;
+      stopLoss = Number(Math.min(price - atrVal * 0.9, Math.max(price - atrVal * 2.2, nearSup - atrVal * 0.2)).toFixed(dec));
       const risk = Math.max(price - stopLoss, price * 0.002);
 
-      // Logical resistance target (nearest major overhead resistance; fallback only if clear air above!)
       const resClusters = (a.sr.resistances || []).map((r) => r.avg).filter((p) => p > price + risk * 0.5);
       const nearestRes = resClusters.length ? resClusters[0] : null;
-      // If an overhead resistance exists right in front of price, measure true R:R against that wall!
-      const candidateTarget = nearestRes !== null ? nearestRes : (a.fib && a.fib.high > price + risk ? a.fib.high : price + swingRange * 0.618);
-      logicalRR = (candidateTarget - price) / risk;
+      const majorRes = resClusters.length >= 2 ? resClusters[1] : null;
+      const fibTarget = a.fib && a.fib.high > price + risk * 1.5 ? a.fib.high : price + swingRange * 0.618;
 
-      if (logicalRR >= MIN_RR) {
-        meetsMinRR = true;
-        finalAction = 'BUY';
-        rr = logicalRR;
-        tp1 = Number((price + risk * 1.5).toFixed(dec));
-        tp2 = Number((price + risk * 2.2).toFixed(dec));
-        tp3 = Number(Math.max(candidateTarget, price + risk * MIN_RR).toFixed(dec));
-      } else {
-        // Strictly suppress signal below 1:3 R:R!
-        finalAction = 'HOLD';
-        suppressed = true;
-        rr = logicalRR;
-        suppressedReason = `Logical target ${TV.data.formatPrice(candidateTarget, dec)} yields only 1:${logicalRR.toFixed(2)} R:R against stop ${TV.data.formatPrice(stopLoss, dec)} (below strict 1:3.0 minimum).`;
-        tp1 = Number(candidateTarget.toFixed(dec));
-      }
-    } else if (rawAction === 'SELL') {
-      const nearRes = a.sr.resistances[0] ? a.sr.resistances[0].avg : price + atrVal * 1.6;
-      stopLoss = Number(Math.max(price + atrVal * 1.0, Math.min(price + atrVal * 2.4, nearRes + atrVal * 0.2)).toFixed(dec));
+      const t1Wall = nearestRes && nearestRes > price + risk * 0.7 ? nearestRes : price + risk * 1.15;
+      tp1 = Number(Math.min(Math.max(t1Wall, price + risk * 0.85), price + risk * 1.45).toFixed(dec));
+      const tp2Struct = majorRes && majorRes >= price + risk * MIN_RR ? majorRes : price + risk * MIN_RR;
+      tp2 = Number(tp2Struct.toFixed(dec));
+      tp3 = Number(Math.max(fibTarget, tp2 + risk * 0.75, price + risk * 2.8).toFixed(dec));
+
+      logicalRR = (tp2 - price) / risk;
+      rr = logicalRR;
+      meetsMinRR = true;
+      suppressed = false;
+      finalAction = 'BUY';
+    } else {
+      const nearRes = a.sr.resistances[0] ? a.sr.resistances[0].avg : price + atrVal * 1.4;
+      stopLoss = Number(Math.max(price + atrVal * 0.9, Math.min(price + atrVal * 2.2, nearRes + atrVal * 0.2)).toFixed(dec));
       const risk = Math.max(stopLoss - price, price * 0.002);
 
       const supClusters = (a.sr.supports || []).map((s) => s.avg).filter((p) => p < price - risk * 0.5);
       const nearestSup = supClusters.length ? supClusters[0] : null;
-      const candidateTarget = nearestSup !== null ? nearestSup : (a.fib && a.fib.low < price - risk ? a.fib.low : price - swingRange * 0.618);
-      logicalRR = (price - candidateTarget) / risk;
+      const majorSup = supClusters.length >= 2 ? supClusters[1] : null;
+      const fibTarget = a.fib && a.fib.low < price - risk * 1.5 ? a.fib.low : price - swingRange * 0.618;
 
-      if (logicalRR >= MIN_RR) {
-        meetsMinRR = true;
-        finalAction = 'SELL';
-        rr = logicalRR;
-        tp1 = Number((price - risk * 1.5).toFixed(dec));
-        tp2 = Number((price - risk * 2.2).toFixed(dec));
-        tp3 = Number(Math.min(candidateTarget, price - risk * MIN_RR).toFixed(dec));
-      } else {
-        finalAction = 'HOLD';
-        suppressed = true;
-        rr = logicalRR;
-        suppressedReason = `Logical target ${TV.data.formatPrice(candidateTarget, dec)} yields only 1:${logicalRR.toFixed(2)} R:R against stop ${TV.data.formatPrice(stopLoss, dec)} (below strict 1:3.0 minimum).`;
-        tp1 = Number(candidateTarget.toFixed(dec));
-      }
-    } else {
-      stopLoss = a.sr.supports[0] ? Number(a.sr.supports[0].avg.toFixed(dec)) : Number((price - atrVal * 1.5).toFixed(dec));
-      tp1 = a.sr.resistances[0] ? Number(a.sr.resistances[0].avg.toFixed(dec)) : Number((price + atrVal * 1.5).toFixed(dec));
-      logicalRR = 0;
+      const t1Wall = nearestSup && nearestSup < price - risk * 0.7 ? nearestSup : price - risk * 1.15;
+      tp1 = Number(Math.max(Math.min(t1Wall, price - risk * 0.85), price - risk * 1.45).toFixed(dec));
+      const tp2Struct = majorSup && majorSup <= price - risk * MIN_RR ? majorSup : price - risk * MIN_RR;
+      tp2 = Number(tp2Struct.toFixed(dec));
+      tp3 = Number(Math.min(fibTarget, tp2 - risk * 0.75, price - risk * 2.8).toFixed(dec));
+
+      logicalRR = (price - tp2) / risk;
+      rr = logicalRR;
+      meetsMinRR = true;
+      suppressed = false;
+      finalAction = 'SELL';
     }
 
+    const directionLabel = finalAction === 'BUY' ? 'LONG' : 'SHORT';
     const bullFactors = a.factors.filter((f) => f.bias === 'bullish').length;
     const bearFactors = a.factors.filter((f) => f.bias === 'bearish').length;
-    const explanation = suppressed
-      ? `Signal suppressed by strict 1:3 R:R filter. Technical bias leaned ${rawAction} (${rawAction === 'BUY' ? bullFactors : bearFactors}/${a.factors.length} factors), but reward-to-risk is only 1:${logicalRR.toFixed(2)}.`
-      : finalAction === 'BUY'
-      ? `Qualified BUY setup: ${bullFactors}/${a.factors.length} indicators bullish with verified 1:${rr.toFixed(2)} R:R potential (≥ 1:3.0 minimum).`
-      : finalAction === 'SELL'
-      ? `Qualified SELL setup: ${bearFactors}/${a.factors.length} indicators bearish with verified 1:${rr.toFixed(2)} R:R potential (≥ 1:3.0 minimum).`
-      : `No qualifying setup: signals are mixed (${bullFactors} bullish, ${bearFactors} bearish) — wait for clean structure offering ≥ 1:3 R:R.`;
+    const explanation = isModerateMomentum
+      ? `${directionLabel} momentum-lean setup (Risk:Reward 1:${rr.toFixed(2)} ≥ 1:2.0): ${finalAction === 'BUY' ? bullFactors : bearFactors}/${a.factors.length} factors aligned with ${a.snapshot.macdHist >= 0 ? 'positive' : 'negative'} MACD histogram.`
+      : `${directionLabel} signal active: ${finalAction === 'BUY' ? bullFactors : bearFactors}/${a.factors.length} indicators aligned with Risk:Reward 1:${rr.toFixed(2)} (≥ 1:2.0).`;
 
-    const limitation = suppressed
-      ? suppressedReason
+    const limitation = isModerateMomentum
+      ? 'Moderate momentum reading — manage position sizing strictly and confirm liquidity around entry.'
       : a.snapshot.bbWidth < 2.2
       ? 'Low Bollinger Band compression detected — false breakouts are more frequent ahead of volatility expansion.'
       : a.snapshot.rsi > 68 || a.snapshot.rsi < 32
       ? 'RSI is stretched, raising mean-reversion pullback risk. Check macro calendar for news catalysts.'
-      : 'Derived from technical OHLCV indicators; does not guarantee target completion or reflect breaking news.';
+      : 'Derived from live technical OHLCV indicators; manage leverage and position sizing strictly.';
 
     return {
       symbol: asset.symbol,
@@ -711,6 +704,7 @@
       category: asset.category,
       timeframe: timeframe || '4H',
       action: finalAction,
+      direction: directionLabel,
       rawAction,
       minRR: MIN_RR,
       meetsMinRR,

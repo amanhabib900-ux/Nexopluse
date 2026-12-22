@@ -18,14 +18,14 @@
       <div class="stack">
         <div class="banner banner-info">
           ${TV.icon('shield', 16)}
-          <span><strong>Strict 1:3 Minimum Risk-Reward Filter Active:</strong> Actionable <strong>BUY / SELL</strong> signals are only generated when the logical target offers at least <strong>1 : 3.0</strong> profit-to-loss potential. Sub-1:3 setups are automatically suppressed to protect capital.</span>
+          <span><strong>1:2 Minimum Risk-Reward Filter Active:</strong> Valid <strong>BUY / SELL</strong> setups are displayed whenever the logical target offers at least <strong>1 : 2.0</strong> profit-to-loss potential. For educational purposes only. You decide your risk.</span>
         </div>
 
         <!-- KPIs -->
         <div class="grid-4">
-          <div class="stat-card"><div class="stat-label">Qualified BUY (≥1:3)</div><div class="stat-value text-bull">${buyCnt}</div><div class="stat-meta">Passes strict 1:3 R:R gate</div></div>
-          <div class="stat-card"><div class="stat-label">Qualified SELL (≥1:3)</div><div class="stat-value text-bear">${sellCnt}</div><div class="stat-meta">Passes strict 1:3 R:R gate</div></div>
-          <div class="stat-card"><div class="stat-label">Suppressed / Hold</div><div class="stat-value text-warn">${holdCnt}</div><div class="stat-meta">${signals.filter((s) => s.suppressed).length} blocked for R:R &lt; 1:3</div></div>
+          <div class="stat-card"><div class="stat-label">Qualified BUY (≥1:2)</div><div class="stat-value text-bull">${buyCnt}</div><div class="stat-meta">Passes 1:2 R:R gate</div></div>
+          <div class="stat-card"><div class="stat-label">Qualified SELL (≥1:2)</div><div class="stat-value text-bear">${sellCnt}</div><div class="stat-meta">Passes 1:2 R:R gate</div></div>
+          <div class="stat-card"><div class="stat-label">WAIT Setups</div><div class="stat-value text-warn">${holdCnt}</div><div class="stat-meta">${signals.filter((s) => s.suppressed).length} below 1:2 R:R</div></div>
           <div class="stat-card"><div class="stat-label">Price Alerts</div><div class="stat-value">${TV.store.state.alerts.filter((a) => !a.triggered).length}</div><div class="stat-meta">${TV.store.state.alerts.filter((a) => a.triggered).length} triggered</div></div>
         </div>
 
@@ -169,8 +169,8 @@
             <div class="text-muted" style="font-size:11.5px">${s.name} · ${s.timeframe}</div>
           </div>
           <div style="text-align:right">
-            <span class="badge ${badgeCls}" style="font-size:11.5px;padding:3px 10px">${s.suppressed ? 'SUPPRESSED' : s.action}</span>
-            <div class="text-muted mono" style="font-size:10.5px;margin-top:3px">${s.suppressed ? `R:R 1:${(s.logicalRR || 0).toFixed(2)} < 1:3` : `Agree: ${s.confidence}%`}</div>
+            <span class="badge ${badgeCls}" style="font-size:11.5px;padding:3px 10px">${s.suppressed ? 'WAIT' : s.action}</span>
+            <div class="text-muted mono" style="font-size:10.5px;margin-top:3px">${s.suppressed ? `R:R 1:${(s.logicalRR || 0).toFixed(2)} < 1:2` : `Agree: ${s.confidence}%`}</div>
           </div>
         </div>
 

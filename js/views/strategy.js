@@ -77,6 +77,62 @@
   let liveSubscribed = false;
   let liveRaf = null;
 
+  const MARKERS_KEY = 'np_strategy_markers_v1';
+
+  function persistStrategyMarkers(sym, tf, trades, strat) {
+    try {
+      TV.store.state.strategyMarkers = TV.store.state.strategyMarkers || {};
+      const markers = (trades || []).slice(-60).map((t) => ({
+        id: t.id,
+        side: String(t.side || '').toLowerCase() === 'short' ? 'sell' : 'buy',
+        time: Number(t.entryTime || t.time || 0),
+        price: Number(t.entryPrice || 0),
+        exitTime: t.exitTime ? Number(t.exitTime) : null,
+        exitPrice: t.exitPrice ? Number(t.exitPrice) : null,
+        pnl: Number(t.pnl || 0),
+        exitReason: t.exitReason || ''
+      })).filter((m) => m.time > 0 && m.price > 0);
+      const k = sym + '__' + tf;
+      TV.store.state.strategyMarkers[k] = markers;
+      const saved = JSON.parse(localStorage.getItem(MARKERS_KEY) || '{}');
+      saved[k] = markers;
+      localStorage.setItem(MARKERS_KEY, JSON.stringify(saved));
+
+      // Dynamically sync active strategy Entry / SL / TP1-TP3 levels with global viewport state
+      const bars = TV.data.getCandles(sym, tf) || [];
+      const last = bars[bars.length - 1];
+      if (last && strat && strat.exit) {
+        const isL = strat.side !== 'short';
+        const slPct = Number(strat.exit.stopLossPct) || 3;
+        const tp1Pct = Number(strat.exit.takeProfits?.[0]?.pct) || 4;
+        const tp2Pct = Number(strat.exit.takeProfits?.[1]?.pct) || tp1Pct * 1.5;
+        const tp3Pct = Number(strat.exit.takeProfits?.[2]?.pct) || tp1Pct * 2;
+        TV.store.state.strategyLevels = {
+          entry: last.close,
+          stopLoss: isL ? last.close * (1 - slPct / 100) : last.close * (1 + slPct / 100),
+          tp1: isL ? last.close * (1 + tp1Pct / 100) : last.close * (1 - tp1Pct / 100),
+          tp2: isL ? last.close * (1 + tp2Pct / 100) : last.close * (1 - tp2Pct / 100),
+          tp3: isL ? last.close * (1 + tp3Pct / 100) : last.close * (1 - tp3Pct / 100)
+        };
+      }
+      return markers;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function finalizeSync(res, mode, container) {
+    btResult = res;
+    btDurationMs = res.durationMs ?? 0;
+    btWorkerMode = mode || 'web_worker';
+    btProgress = 100;
+    runningBt = false;
+    drawerOpen = true;
+    persistStrategyMarkers(asset, timeframe, res.trades, ast);
+    persistBacktestRun(res, btWorkerMode);
+    render(container);
+  }
+
   function ensureLiveSub() {
     if (liveSubscribed || !TV.live || !TV.live.onUpdate) return;
     liveSubscribed = true;
@@ -173,6 +229,7 @@
       btError = '';
       btDurationMs = btResult.durationMs ?? 0;
       drawerOpen = true;
+      persistStrategyMarkers(asset, timeframe, btResult.trades, ast);
       render(container);
       return;
     }
@@ -187,14 +244,7 @@
 
     const finalize = (res, mode) => {
       btCache.set(key, res);
-      btResult = res;
-      btDurationMs = res.durationMs ?? 0;
-      btWorkerMode = mode || 'web_worker';
-      btProgress = 100;
-      runningBt = false;
-      drawerOpen = true;
-      persistBacktestRun(res, btWorkerMode);
-      render(container);
+      finalizeSync(res, mode, container);
     };
 
     try {
@@ -306,10 +356,13 @@
     ctx.fillRect(0, 0, w, h);
 
     const totalAll = allBars.length;
-    const visCount = Math.max(24, Math.min(totalAll, Math.round(pvViewCount)));
-    pvRightOff = Math.max(0, Math.min(Math.max(0, totalAll - visCount), pvRightOff));
-    const visEnd = totalAll - Math.round(pvRightOff);
-    const visStart = Math.max(0, visEnd - visCount);
+    const visCount = Math.max(18, Math.min(Math.max(48, totalAll), Math.round(pvViewCount)));
+    // Allow generous horizontal panning into both future empty space (-50%) and historical left overscroll
+    const minOff = -Math.round(visCount * 0.5);
+    const maxOff = Math.max(Math.round(visCount * 0.3), totalAll - Math.max(10, Math.round(visCount * 0.35)));
+    pvRightOff = Math.max(minOff, Math.min(maxOff, pvRightOff));
+    const visEnd = Math.min(totalAll, Math.max(0, totalAll - Math.round(pvRightOff)));
+    const visStart = Math.max(0, Math.min(visEnd, Math.round(totalAll - pvRightOff - visCount)));
     const bars = allBars.slice(visStart, visEnd);
     const pad = { l: 10, r: 72, t: 22, b: 20 };
     const iw = w - pad.l - pad.r, ih = mainCanvasH - pad.t - pad.b;
@@ -801,6 +854,13 @@
                     <button type="button" class="seg-btn ${pvMode === 'pan' ? 'active' : ''}" style="padding:2px 7px;font-size:10.5px" data-pv-mode="pan">Pan / Zoom</button>
                     <button type="button" class="seg-btn ${pvMode === 'range' ? 'active' : ''}" style="padding:2px 7px;font-size:10.5px" data-pv-mode="range">Select Range</button>
                   </div>
+                  <div class="seg-group" aria-label="Chart navigation controls">
+                    <button type="button" class="seg-btn" id="sb-pv-zout" title="Zoom out" style="padding:2px 7px;font-size:11px">−</button>
+                    <button type="button" class="seg-btn" id="sb-pv-zin" title="Zoom in" style="padding:2px 7px;font-size:11px">+</button>
+                    <button type="button" class="seg-btn" id="sb-pv-left" title="Pan left (older bars)" style="padding:2px 6px;font-size:10.5px">◀</button>
+                    <button type="button" class="seg-btn" id="sb-pv-right" title="Pan right (newer bars)" style="padding:2px 6px;font-size:10.5px">▶</button>
+                    <button type="button" class="seg-btn" id="sb-pv-live" title="Reset view to latest live candle" style="padding:2px 6px;font-size:10.5px">Live</button>
+                  </div>
                   <div class="sb-ind-wrap" id="sb-ind-wrap">
                     <button type="button" class="btn btn-sm ${indMenuOpen ? 'btn-primary' : ''}" id="sb-ind-btn" aria-haspopup="menu" aria-expanded="${indMenuOpen ? 'true' : 'false'}" aria-controls="sb-ind-menu">
                       <strong style="font-style:italic;font-family:Georgia,serif">fx</strong> Indicators (${SB_INDICATORS.filter((d) => previewOv[d.key]).length}) ▾
@@ -1022,8 +1082,8 @@
         const rel = Math.max(0, Math.min(1, (e.clientX - r.left - m.pad.l) / Math.max(1, m.iw)));
         const factor = e.deltaY > 0 ? 1.12 : 0.89;
         const oldVis = pvViewCount;
-        pvViewCount = Math.max(24, Math.min(allBars.length, oldVis * factor));
-        pvRightOff = Math.max(0, Math.min(Math.max(0, allBars.length - Math.round(pvViewCount)), pvRightOff + (oldVis - pvViewCount) * (1 - rel)));
+        pvViewCount = Math.max(18, Math.min(Math.max(120, allBars.length), oldVis * factor));
+        pvRightOff = pvRightOff + (oldVis - pvViewCount) * (1 - rel);
         drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast);
       };
       pvCv.onmousedown = (e) => {
@@ -1075,8 +1135,9 @@
               const dt = Math.min(48, Math.max(4, ts - prev)) / 16.667;
               prev = ts;
               pvRightOff += pvPanVel * dt;
-              const maxOff = Math.max(0, allBars.length - Math.max(24, Math.min(allBars.length, Math.round(pvViewCount))));
-              if (pvRightOff <= 0) { pvRightOff = 0; pvPanVel = 0; }
+              const minOff = -Math.round(pvViewCount * 0.5);
+              const maxOff = Math.max(Math.round(pvViewCount * 0.3), allBars.length - Math.max(10, Math.round(pvViewCount * 0.35)));
+              if (pvRightOff <= minOff) { pvRightOff = minOff; pvPanVel = 0; }
               else if (pvRightOff >= maxOff) { pvRightOff = maxOff; pvPanVel = 0; }
               else { pvPanVel *= Math.pow(0.91, dt); }
               drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast);
@@ -1088,7 +1149,39 @@
         }
       };
       pvCv.onmouseleave = () => { dragStartIdx = null; isPanning = false; };
+      // Smooth touch swipe horizontal pan support
+      pvCv.ontouchstart = (e) => {
+        if (e.touches.length !== 1 || pvMode !== 'pan') return;
+        stopPvInertia();
+        isPanning = true;
+        panStartX = e.touches[0].clientX;
+        lastX = panStartX;
+        lastT = performance.now();
+        panStartOff = pvRightOff;
+      };
+      pvCv.ontouchmove = (e) => {
+        if (!isPanning || e.touches.length !== 1 || !pvCv._meta) return;
+        e.preventDefault();
+        const tx = e.touches[0].clientX;
+        const m = pvCv._meta;
+        const cpp = m.totalSlots / Math.max(1, m.iw);
+        pvRightOff = panStartOff + (tx - panStartX) * cpp;
+        drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast);
+      };
+      pvCv.ontouchend = () => { isPanning = false; };
     }
+
+    // Explicit Strategy Builder navigation buttons (Zoom In / Zoom Out / Pan Left / Pan Right / Reset to Live)
+    const pvZin = container.querySelector('#sb-pv-zin');
+    const pvZout = container.querySelector('#sb-pv-zout');
+    const pvLeft = container.querySelector('#sb-pv-left');
+    const pvRight = container.querySelector('#sb-pv-right');
+    const pvLive = container.querySelector('#sb-pv-live');
+    if (pvZin) pvZin.onclick = () => { pvViewCount = Math.max(18, pvViewCount * 0.78); drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast); };
+    if (pvZout) pvZout.onclick = () => { pvViewCount = Math.min(Math.max(120, allBars.length), pvViewCount * 1.28); drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast); };
+    if (pvLeft) pvLeft.onclick = () => { pvRightOff += Math.max(8, Math.round(pvViewCount * 0.2)); drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast); };
+    if (pvRight) pvRight.onclick = () => { pvRightOff -= Math.max(8, Math.round(pvViewCount * 0.2)); drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast); };
+    if (pvLive) pvLive.onclick = () => { pvRightOff = -Math.round(pvViewCount * 0.12); pvViewCount = Math.min(120, Math.max(48, allBars.length)); drawCandlePreview(pvCv, allBars, btResult ? btResult.trades : [], ast); };
 
     // Synced Equity & Drawdown crosshair
     const eqCv = container.querySelector('#sb-eq-canvas');
@@ -1251,11 +1344,8 @@
     container.querySelector('#sb-save').onclick = async () => { const r = await TV.strategy.saveStrategy({ name: ast.name, prompt: promptText, asset, timeframe, strategy: ast, graph }); TV.store.toast(r.remote ? 'Saved to Supabase!' : 'Saved locally', 'bull'); render(container); };
     container.querySelector('#sb-send-charts').onclick = () => {
       TV.store.state.selectedSymbol = asset; TV.store.state.timeframe = timeframe;
-      const last = allBars[allBars.length - 1];
-      if (last) {
-        const isL = ast.side !== 'short';
-        TV.store.state.strategyLevels = { entry: last.close, stopLoss: isL ? last.close * (1 - ast.exit.stopLossPct / 100) : last.close * (1 + ast.exit.stopLossPct / 100), tp1: isL ? last.close * (1 + (ast.exit.takeProfits[0]?.pct || 4) / 100) : last.close * (1 - (ast.exit.takeProfits[0]?.pct || 4) / 100) };
-      }
+      const markers = persistStrategyMarkers(asset, timeframe, btResult ? btResult.trades : [], ast);
+      TV.store.toast(`Synced ${markers.length} trade markers & levels to ${asset} (${timeframe})`, 'bull');
       TV.app.navigate('charts');
     };
     const sendChat = container.querySelector('#sb-send-chat');

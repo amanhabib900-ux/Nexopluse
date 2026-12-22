@@ -1,6 +1,13 @@
 /* NexoPulse – View 1: Modern Trading Dashboard */
 (function (TV) {
   let chartInst = null;
+  let goldChartInst = null;
+  let silverChartInst = null;
+  let unsubMain = null;
+  let unsubGold = null;
+  let unsubSilver = null;
+  let goldTf = '1H';
+  let silverTf = '1H';
   let activeCat = 'all';
   let moverTab = 'gainers';
 
@@ -81,7 +88,7 @@
                 <span class="np-hero-pill">Live Binance WS</span>
                 <span class="np-hero-pill">EMA · RSI · MACD</span>
                 <span class="np-hero-pill">1m–1M Timeframes</span>
-                <span class="np-hero-pill">1:3 R:R AI Analysis</span>
+                <span class="np-hero-pill">1:2 R:R AI Analysis</span>
               </div>
             </div>
             <div class="hero-banner-bar">
@@ -182,6 +189,57 @@
           </aside>
         </div>
 
+        <!-- Dedicated Native Gold (XAU/USD) & Silver (XAG/USD) Live Charts (Isolated Instances) -->
+        <section class="grid-2" id="dash-metals-row" style="gap:16px;align-items:stretch">
+          <article class="panel" id="dash-gold-card" style="min-width:0;width:100%;overflow:hidden">
+            <div class="panel-header" style="gap:8px;flex-wrap:wrap">
+              <div>
+                <div class="row" style="gap:7px;flex-wrap:wrap">
+                  <h2 class="panel-title" style="font-size:15px">🥇 Gold (XAU/USD)</h2>
+                  <span id="dg-src-badge" class="badge ${TV.data.getAsset('XAU/USD').isLive ? 'badge-bull' : 'badge-neutral'}" style="font-size:9.5px">${TV.data.getAsset('XAU/USD').isLive ? '● LIVE · ' + (TV.data.getAsset('XAU/USD').dataSource || 'Bybit XAUUSDT') : 'CONNECTING…'}</span>
+                </div>
+                <div class="panel-subtitle mono" style="margin-top:2px">
+                  <strong id="dg-live-px" style="color:var(--text-primary);font-size:13.5px">${TV.data.getAsset('XAU/USD').isLive ? '$' + TV.data.formatPrice(TV.data.getAsset('XAU/USD').price, 2) : '—'}</strong>
+                  <span id="dg-live-chg" class="${TV.data.getAsset('XAU/USD').changePct >= 0 ? 'text-bull' : 'text-bear'}" style="margin-left:6px">${TV.data.getAsset('XAU/USD').isLive ? (TV.data.getAsset('XAU/USD').changePct >= 0 ? '+' : '') + TV.data.getAsset('XAU/USD').changePct.toFixed(2) + '%' : ''}</span>
+                </div>
+              </div>
+              <div class="row" style="gap:5px;flex-wrap:wrap">
+                <div class="seg-group" role="group" aria-label="Gold timeframe">
+                  ${['15m', '1H', '4H', '1D'].map((tf) => `<button type="button" class="seg-btn ${goldTf === tf ? 'active' : ''}" data-dg-tf="${tf}" style="padding:2px 7px;font-size:10.5px">${tf}</button>`).join('')}
+                </div>
+                <button type="button" class="btn btn-sm btn-bull" id="dg-ai-btn" style="padding:3px 8px;font-size:10.5px">${TV.icon('sparkle', 12)} AI</button>
+              </div>
+            </div>
+            <div class="chart-stage" style="border:none;border-radius:0;min-width:0;width:100%;overflow:hidden">
+              <canvas id="dash-gold-canvas"></canvas>
+            </div>
+          </article>
+
+          <article class="panel" id="dash-silver-card" style="min-width:0;width:100%;overflow:hidden">
+            <div class="panel-header" style="gap:8px;flex-wrap:wrap">
+              <div>
+                <div class="row" style="gap:7px;flex-wrap:wrap">
+                  <h2 class="panel-title" style="font-size:15px">🥈 Silver (XAG/USD)</h2>
+                  <span id="ds-src-badge" class="badge ${TV.data.getAsset('XAG/USD').isLive ? 'badge-bull' : 'badge-neutral'}" style="font-size:9.5px">${TV.data.getAsset('XAG/USD').isLive ? '● LIVE · ' + (TV.data.getAsset('XAG/USD').dataSource || 'Bybit XAGUSDT') : 'CONNECTING…'}</span>
+                </div>
+                <div class="panel-subtitle mono" style="margin-top:2px">
+                  <strong id="ds-live-px" style="color:var(--text-primary);font-size:13.5px">${TV.data.getAsset('XAG/USD').isLive ? '$' + TV.data.formatPrice(TV.data.getAsset('XAG/USD').price, 3) : '—'}</strong>
+                  <span id="ds-live-chg" class="${TV.data.getAsset('XAG/USD').changePct >= 0 ? 'text-bull' : 'text-bear'}" style="margin-left:6px">${TV.data.getAsset('XAG/USD').isLive ? (TV.data.getAsset('XAG/USD').changePct >= 0 ? '+' : '') + TV.data.getAsset('XAG/USD').changePct.toFixed(2) + '%' : ''}</span>
+                </div>
+              </div>
+              <div class="row" style="gap:5px;flex-wrap:wrap">
+                <div class="seg-group" role="group" aria-label="Silver timeframe">
+                  ${['15m', '1H', '4H', '1D'].map((tf) => `<button type="button" class="seg-btn ${silverTf === tf ? 'active' : ''}" data-ds-tf="${tf}" style="padding:2px 7px;font-size:10.5px">${tf}</button>`).join('')}
+                </div>
+                <button type="button" class="btn btn-sm btn-bull" id="ds-ai-btn" style="padding:3px 8px;font-size:10.5px">${TV.icon('sparkle', 12)} AI</button>
+              </div>
+            </div>
+            <div class="chart-stage" style="border:none;border-radius:0;min-width:0;width:100%;overflow:hidden">
+              <canvas id="dash-silver-canvas"></canvas>
+            </div>
+          </article>
+        </section>
+
         <!-- Market Overview Table: Stocks / Forex / Crypto / Commodities -->
         <section class="panel">
           <div class="panel-header">
@@ -220,7 +278,7 @@
 
         <div class="banner banner-info" style="font-size:12px">
           ${TV.icon('alert', 15)}
-          <span><strong>Market Feed Sources:</strong> Crypto pairs (BTC/USDT, ETH/USDT, SOL/USDT, BNB/USDT, XRP/USDT, DOGE/USDT, ADA/USDT, AVAX/USDT) stream <strong>real-time live prices & OHLCV candles</strong> from Binance Public API/WebSocket (with Coinbase & CoinGecko fallbacks). Stocks, Forex & Commodities currently use simulated demo data for educational analysis.</span>
+          <span><strong>Market Feed Sources:</strong> Crypto pairs (BTC/USDT, ETH/USDT, SOL/USDT, BNB/USDT, XRP/USDT, DOGE/USDT, ADA/USDT, AVAX/USDT) stream <strong>real-time OHLCV candles</strong> from Binance Data Vision WebSocket/REST (with Coinbase &amp; CoinGecko fallbacks). Gold (<code>XAU/USD</code>) and Silver (<code>XAG/USD</code>) stream <strong>live OHLCV candles &amp; 24h tickers</strong> directly from Bybit V5 Public Linear (<code>XAUUSDT</code> &amp; <code>XAGUSDT</code>). Stocks, Forex &amp; Energy currently use simulated demo data for educational analysis.</span>
         </div>
       </div>
     `;
@@ -250,10 +308,76 @@
     renderWatchlist(container);
     renderMarketTable(container);
 
-    // Fetch real historical OHLCV candles if selected asset is crypto
+    // Subscribe & fetch genuine historical OHLCV + live WS klines simultaneously for main, Gold & Silver
     if (TV.live && TV.live.isLiveSymbol(sel.symbol)) {
+      if (unsubMain) { unsubMain(); unsubMain = null; }
+      if (TV.live.subscribeStream) unsubMain = TV.live.subscribeStream(sel.symbol, TV.store.state.timeframe);
       TV.live.loadCandles(sel.symbol, TV.store.state.timeframe);
     }
+
+    // Mount two distinct, isolated native canvas chart instances for Gold (XAU/USD) and Silver (XAG/USD)
+    const goldCv = container.querySelector('#dash-gold-canvas');
+    const silverCv = container.querySelector('#dash-silver-canvas');
+    if (goldCv) {
+      goldChartInst = TV.chart.createChart(goldCv, {
+        symbol: 'XAU/USD',
+        timeframe: goldTf,
+        chartType: 'candlestick',
+        height: 245,
+        showDrawToolbar: false,
+        showIndicatorControls: false,
+        overlays: { volume: true, ema20: true, sr: true }
+      });
+    }
+    if (silverCv) {
+      silverChartInst = TV.chart.createChart(silverCv, {
+        symbol: 'XAG/USD',
+        timeframe: silverTf,
+        chartType: 'candlestick',
+        height: 245,
+        showDrawToolbar: false,
+        showIndicatorControls: false,
+        overlays: { volume: true, ema20: true, sr: true }
+      });
+    }
+    if (TV.live) {
+      if (unsubGold) { unsubGold(); unsubGold = null; }
+      if (unsubSilver) { unsubSilver(); unsubSilver = null; }
+      if (TV.live.subscribeStream) {
+        unsubGold = TV.live.subscribeStream('XAU/USD', goldTf);
+        unsubSilver = TV.live.subscribeStream('XAG/USD', silverTf);
+      }
+      TV.live.loadCandles('XAU/USD', goldTf);
+      TV.live.loadCandles('XAG/USD', silverTf);
+    }
+    container.querySelectorAll('[data-dg-tf]').forEach((b) => {
+      b.onclick = () => {
+        goldTf = b.dataset.dgTf;
+        container.querySelectorAll('[data-dg-tf]').forEach((x) => x.classList.toggle('active', x === b));
+        if (goldChartInst) goldChartInst.setTimeframe(goldTf);
+        if (TV.live) {
+          if (unsubGold) { unsubGold(); unsubGold = null; }
+          if (TV.live.subscribeStream) unsubGold = TV.live.subscribeStream('XAU/USD', goldTf);
+          TV.live.loadCandles('XAU/USD', goldTf);
+        }
+      };
+    });
+    container.querySelectorAll('[data-ds-tf]').forEach((b) => {
+      b.onclick = () => {
+        silverTf = b.dataset.dsTf;
+        container.querySelectorAll('[data-ds-tf]').forEach((x) => x.classList.toggle('active', x === b));
+        if (silverChartInst) silverChartInst.setTimeframe(silverTf);
+        if (TV.live) {
+          if (unsubSilver) { unsubSilver(); unsubSilver = null; }
+          if (TV.live.subscribeStream) unsubSilver = TV.live.subscribeStream('XAG/USD', silverTf);
+          TV.live.loadCandles('XAG/USD', silverTf);
+        }
+      };
+    });
+    const dgAi = container.querySelector('#dg-ai-btn');
+    if (dgAi) dgAi.onclick = () => TV.ai.openAnnotatedAnalysisModal('XAU/USD', goldTf, (lv) => { if (goldChartInst) goldChartInst.setLevels(lv); });
+    const dsAi = container.querySelector('#ds-ai-btn');
+    if (dsAi) dsAi.onclick = () => TV.ai.openAnnotatedAnalysisModal('XAG/USD', silverTf, (lv) => { if (silverChartInst) silverChartInst.setLevels(lv); });
 
     // Welcome / Auth bar CTAs
     const dLogin = container.querySelector('#dash-login-cta');
@@ -326,6 +450,8 @@
         container.querySelectorAll('[data-tf]').forEach((x) => x.classList.toggle('active', x === b));
         chartInst.setTimeframe(b.dataset.tf);
         if (TV.live && TV.live.isLiveSymbol(TV.store.state.selectedSymbol)) {
+          if (unsubMain) { unsubMain(); unsubMain = null; }
+          if (TV.live.subscribeStream) unsubMain = TV.live.subscribeStream(TV.store.state.selectedSymbol, b.dataset.tf);
           TV.live.loadCandles(TV.store.state.selectedSymbol, b.dataset.tf);
         }
       };
@@ -524,6 +650,25 @@
       bEl.className = 'badge badge-bull';
     }
     if (chartInst) chartInst.draw();
+    // Independently repaint Gold (2 dec) & Silver (3 dec) live headers and isolated canvas charts
+    const gA = TV.data.getAsset('XAU/USD');
+    const gp = container.querySelector('#dg-live-px');
+    const gc = container.querySelector('#dg-live-chg');
+    const gb = container.querySelector('#dg-src-badge');
+    if (gp) gp.textContent = gA.isLive ? '$' + TV.data.formatPrice(gA.price, 2) : '—';
+    if (gc) { gc.textContent = gA.isLive ? `${gA.changePct >= 0 ? '+' : ''}${gA.changePct.toFixed(2)}%` : ''; gc.className = gA.changePct >= 0 ? 'text-bull' : 'text-bear'; }
+    if (gb && gA.isLive) { gb.textContent = '● LIVE · ' + (gA.dataSource || 'Bybit XAUUSDT'); gb.className = 'badge badge-bull'; }
+    if (goldChartInst) goldChartInst.draw();
+
+    const sA = TV.data.getAsset('XAG/USD');
+    const sp = container.querySelector('#ds-live-px');
+    const sc = container.querySelector('#ds-live-chg');
+    const sb = container.querySelector('#ds-src-badge');
+    if (sp) sp.textContent = sA.isLive ? '$' + TV.data.formatPrice(sA.price, 3) : '—';
+    if (sc) { sc.textContent = sA.isLive ? `${sA.changePct >= 0 ? '+' : ''}${sA.changePct.toFixed(2)}%` : ''; sc.className = sA.changePct >= 0 ? 'text-bull' : 'text-bear'; }
+    if (sb && sA.isLive) { sb.textContent = '● LIVE · ' + (sA.dataSource || 'Bybit XAGUSDT'); sb.className = 'badge badge-bull'; }
+    if (silverChartInst) silverChartInst.draw();
+
     renderWatchlist(container);
     renderMarketTable(container);
   }
@@ -533,11 +678,18 @@
     if (payload.symbol === TV.store.state.selectedSymbol && payload.timeframe === TV.store.state.timeframe && chartInst) {
       chartInst.draw();
     }
+    if (payload.symbol === 'XAU/USD' && goldChartInst) goldChartInst.draw();
+    if (payload.symbol === 'XAG/USD' && silverChartInst) silverChartInst.draw();
     onTick(container);
   }
 
   function destroy() {
+    if (unsubMain) { unsubMain(); unsubMain = null; }
+    if (unsubGold) { unsubGold(); unsubGold = null; }
+    if (unsubSilver) { unsubSilver(); unsubSilver = null; }
     if (chartInst) { chartInst.destroy(); chartInst = null; }
+    if (goldChartInst) { goldChartInst.destroy(); goldChartInst = null; }
+    if (silverChartInst) { silverChartInst.destroy(); silverChartInst = null; }
   }
 
   TV.views = TV.views || {};

@@ -14,9 +14,22 @@
     macd: false
   };
 
+  function getPersistedMarkers(symbol, tf) {
+    try {
+      const k = symbol + '__' + tf;
+      if (TV.store.state.strategyMarkers && Array.isArray(TV.store.state.strategyMarkers[k])) {
+        return TV.store.state.strategyMarkers[k];
+      }
+      const saved = JSON.parse(localStorage.getItem('np_strategy_markers_v1') || '{}');
+      return Array.isArray(saved[k]) ? saved[k] : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
   function getSelectedCrypto() {
     const cur = TV.data.getAsset(TV.store.state.selectedSymbol);
-    if (cur && (cur.category === 'crypto' || cur.symbol === 'XAU/USD')) return cur;
+    if (cur && (cur.category === 'crypto' || cur.symbol === 'XAU/USD' || cur.symbol === 'XAG/USD')) return cur;
     return TV.data.getAsset('BTC/USDT');
   }
 
@@ -33,17 +46,17 @@
           <div class="panel-header" style="padding:12px 14px">
             <div style="width:100%">
               <div class="row-between" style="margin-bottom:8px">
-                <h2 class="panel-title" style="font-size:14px">${TV.icon('search', 14)} Cryptocurrencies</h2>
+                <h2 class="panel-title" style="font-size:14px">${TV.icon('search', 14)} Markets</h2>
                 <span class="badge badge-bull" style="font-size:9.5px" id="ch-list-cnt">—</span>
               </div>
-              <input id="ch-search" class="input" type="search" placeholder="Search coin name or ticker..." value="${esc(searchQ)}" aria-label="Search cryptocurrencies" style="padding:7px 10px;font-size:12.5px" />
+              <input id="ch-search" class="input" type="search" placeholder="Search crypto, gold, silver..." value="${esc(searchQ)}" aria-label="Search symbols" style="padding:7px 10px;font-size:12.5px" />
             </div>
           </div>
           <div id="ch-coin-list" style="overflow-y:auto;flex:1"></div>
         </aside>
 
         <!-- Main Canvas Area: Dedicated Live Chart -->
-        <section class="panel" style="min-width:0">
+        <section class="panel" style="min-width:0;width:100%;overflow:hidden">
           <div class="panel-header">
             <div class="row" style="gap:9px;flex-wrap:wrap">
               <div>
@@ -56,7 +69,7 @@
                 <div class="panel-subtitle mono" style="margin-top:3px">
                   <strong id="ch-live-px" style="color:var(--text-primary);font-size:13.5px">${TV.data.formatPrice(sel.price, sel.decimals)}</strong>
                   <span id="ch-live-chg" class="${sel.changePct >= 0 ? 'text-bull' : 'text-bear'}" style="margin-left:6px">${sel.changePct >= 0 ? '+' : ''}${sel.changePct.toFixed(2)}%</span>
-                  <span class="text-muted" style="margin-left:10px">24H H: ${TV.data.formatPrice(sel.high24, sel.decimals)} · L: ${TV.data.formatPrice(sel.low24, sel.decimals)} · Vol: ${TV.data.formatCompact(sel.vol)}</span>
+                  <span id="ch-24h-stats" class="text-muted" style="margin-left:10px">24H H: ${TV.data.formatPrice(sel.high24, sel.decimals)} · L: ${TV.data.formatPrice(sel.low24, sel.decimals)} · Vol: ${TV.data.formatCompact(sel.vol)}</span>
                 </div>
               </div>
             </div>
@@ -92,7 +105,7 @@
             </div>
           </div>
 
-          <div class="chart-stage" style="border:none;border-radius:0">
+          <div class="chart-stage" style="border:none;border-radius:0;min-width:0;width:100%;overflow:hidden">
             <canvas id="ch-canvas"></canvas>
           </div>
         </section>
@@ -101,6 +114,7 @@
 
     // Initialize main canvas chart
     const canvas = container.querySelector('#ch-canvas');
+    const activeMarkers = getPersistedMarkers(sel.symbol, chartTf);
     chartInst = TV.chart.createChart(canvas, {
       symbol: sel.symbol,
       timeframe: chartTf,
@@ -108,6 +122,7 @@
       height: 465,
       overlays: { ...overlays },
       levels: TV.store.state.strategyLevels || null,
+      markers: activeMarkers,
       onHudUpdate: (cd, a) => {
         const o = container.querySelector('#ch-o');
         if (!o) return;
@@ -121,7 +136,16 @@
       }
     });
 
+    // Clear stale OHLC readout from any prior symbol immediately on render until real bars exist
+    if (!(TV.data.getCandles(sel.symbol, chartTf) || []).length) {
+      ['#ch-o', '#ch-h', '#ch-l', '#ch-c', '#ch-v'].forEach((id) => {
+        const el = container.querySelector(id);
+        if (el) { el.textContent = '—'; el.className = ''; }
+      });
+    }
+
     if (TV.live && TV.live.isLiveSymbol(sel.symbol)) {
+      if (TV.live.setActiveStream) TV.live.setActiveStream(sel.symbol, chartTf);
       TV.live.loadCandles(sel.symbol, chartTf);
     }
 
@@ -150,7 +174,9 @@
         chartTf = b.dataset.chTf;
         container.querySelectorAll('[data-ch-tf]').forEach((x) => x.classList.toggle('active', x === b));
         chartInst.setTimeframe(chartTf);
+        if (chartInst.setMarkers) chartInst.setMarkers(getPersistedMarkers(TV.store.state.selectedSymbol, chartTf));
         if (TV.live && TV.live.isLiveSymbol(TV.store.state.selectedSymbol)) {
+          if (TV.live.setActiveStream) TV.live.setActiveStream(TV.store.state.selectedSymbol, chartTf);
           TV.live.loadCandles(TV.store.state.selectedSymbol, chartTf);
         }
       };
@@ -177,8 +203,8 @@
     if (!el) return;
     const q = searchQ.trim().toLowerCase();
     const list = TV.data.market.assets
-      .filter((a) => a.category === 'crypto' || a.symbol === 'XAU/USD')
-      .filter((a) => !q || (a.symbol + ' ' + a.name).toLowerCase().includes(q));
+      .filter((a) => a.category === 'crypto' || a.symbol === 'XAU/USD' || a.symbol === 'XAG/USD')
+      .filter((a) => !q || (a.symbol + ' ' + (a.alias || '') + ' ' + a.name).toLowerCase().includes(q));
 
     if (cnt) cnt.textContent = `${list.length} LIVE`;
 
@@ -196,7 +222,7 @@
         <div class="watch-item ${active ? 'active' : ''}" data-pick-coin="${a.symbol}" style="grid-template-columns:minmax(0,1.2fr) 44px minmax(0,0.9fr) auto;padding:10px 12px">
           <div style="min-width:0">
             <div class="row" style="gap:5px;flex-wrap:nowrap">
-              <strong style="font-size:13px;white-space:nowrap">${a.symbol === 'XAU/USD' ? '🥇 ' : ''}${a.symbol}</strong>
+              <strong style="font-size:13px;white-space:nowrap">${a.symbol === 'XAU/USD' ? '🥇 ' : a.symbol === 'XAG/USD' ? '🥈 ' : ''}${a.symbol}</strong>
             </div>
             <div class="text-muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${a.name}</div>
           </div>
@@ -241,6 +267,8 @@
       cEl.textContent = `${sel.changePct >= 0 ? '+' : ''}${sel.changePct.toFixed(2)}%`;
       cEl.className = sel.changePct >= 0 ? 'text-bull' : 'text-bear';
     }
+    const sEl = container.querySelector('#ch-24h-stats');
+    if (sEl) sEl.textContent = `24H H: ${TV.data.formatPrice(sel.high24, sel.decimals)} · L: ${TV.data.formatPrice(sel.low24, sel.decimals)} · Vol: ${TV.data.formatCompact(sel.vol)}`;
     if (bEl && sel.isLive) {
       bEl.textContent = '● LIVE · ' + (sel.dataSource || 'API');
       bEl.className = 'badge badge-bull';
@@ -251,8 +279,8 @@
 
   function onCandlesLoaded(container, payload) {
     if (!container || !payload) return;
-    if (payload.symbol === TV.store.state.selectedSymbol && payload.timeframe === chartTf && chartInst) {
-      chartInst.draw();
+    if (payload.symbol === TV.store.state.selectedSymbol && payload.timeframe === chartTf) {
+      onTick(container);
     }
   }
 

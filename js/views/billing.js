@@ -13,7 +13,7 @@
   let realtimeAttached = false;
 
   const COMPARISON_ROWS = [
-    { feature: 'AI Analyze (Entry, SL & TP1–TP3 with strict 1:3 R:R)', free: 'Basic summary', pro: 'Full Entry / SL / TP1–TP3 + Chart Overlay' },
+    { feature: 'AI Analyze (Entry, SL & TP1–TP3 with 1:2 R:R)', free: 'Basic summary', pro: 'Full Entry / SL / TP1–TP3 + Chart Overlay' },
     { feature: 'Watchlists (Crypto, Gold XAU/USD, Silver)', free: 'Up to 5 symbols', pro: 'Unlimited watchlists & starred assets' },
     { feature: 'Order Book Depth & Liquidity Heatmap', free: 'Delayed snapshot', pro: 'Full live L2 Depth, Heatmap, Footprint & CVD' },
     { feature: 'Real-Time Price Alerts', free: 'Up to 3 active alerts', pro: 'Unlimited instant real-time alerts' },

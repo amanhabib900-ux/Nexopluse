@@ -6,9 +6,9 @@
   let searchQ = '';
 
   const FEATURED = [
-    { symbol: 'XAU/USD', label: 'Gold', icon: '🥇', accent: '#f59e0b', sub: 'Spot Gold (PAXG Proxy)' },
+    { symbol: 'XAU/USD', label: 'Gold', icon: '🥇', accent: '#f59e0b', sub: 'Spot Gold (Bybit XAUUSDT)' },
     { symbol: 'BTC/USDT', label: 'Bitcoin', icon: '₿', accent: '#f97316', sub: 'Live Crypto Spot' },
-    { symbol: 'XAG/USD', label: 'Silver', icon: '🥈', accent: '#94a3b8', sub: 'Spot Silver' }
+    { symbol: 'XAG/USD', label: 'Silver', icon: '🥈', accent: '#94a3b8', sub: 'Spot Silver (Bybit XAGUSDT)' }
   ];
 
   function isStarred(sym) {
@@ -147,7 +147,7 @@
               <button class="seg-btn ${activeTab === 'crypto' ? 'active' : ''}" data-mk-tab="crypto">All Crypto</button>
               <button class="seg-btn ${activeTab === 'metals' ? 'active' : ''}" data-mk-tab="metals">Gold & Silver</button>
             </div>
-            <span class="text-muted" style="font-size:11.5px">Gold uses real-time Binance PAXG spot proxy; Crypto updates live via WebSocket.</span>
+            <span class="text-muted" style="font-size:11.5px">Gold &amp; Silver stream live OHLCV via Bybit V5 Linear WS/REST; Crypto streams via Binance Data Vision WS/REST.</span>
           </div>
           <div class="table-wrap">
             <table class="data-table">

@@ -156,9 +156,13 @@
         ...(opts.overlays || {}),
         ...savedOv
       },
-      levels: opts.levels || null, // { entry, stopLoss, tp1 }
+      levels: opts.levels || null, // { entry, stopLoss, tp1, tp2, tp3 }
+      markers: Array.isArray(opts.markers) ? opts.markers : [], // [{ time, price, side: 'buy'|'sell', exitTime, exitPrice, pnl }]
+      onLevelChange: typeof opts.onLevelChange === 'function' ? opts.onLevelChange : null,
+      onClosePosition: typeof opts.onClosePosition === 'function' ? opts.onClosePosition : null,
+      draggingLevel: null,
       visibleCount: opts.visibleCount || 90,
-      rightOffset: 0,
+      rightOffset: -((opts.visibleCount || 90) * 0.5), // Latest candle starts centered at ~50% width
       autoScale: true,
       manualScaleMin: null,
       manualScaleMax: null,
@@ -186,18 +190,71 @@
     // 60fps rAF render coalescing & inertia pan physics
     let rafId = null;
     let inertiaRafId = null;
+    let jumpRafId = null;
     let panVel = 0; // candles per 16ms frame
     let lastPanX = 0;
     let lastPanTs = 0;
     let pinchDist = null;
     let pinchAnchorX = null;
+    let lastTotalBars = null;
+    let jumpBtnEl = null;
+
+    const TF_SECONDS = { '1m': 60, '5m': 300, '10m': 600, '15m': 900, '1H': 3600, '4H': 14400, '1D': 86400, '1W': 604800, '1M': 2592000 };
+
+    function offsetBounds(total, count) {
+      const minOff = -Math.round(count * 0.85); // Generous future whitespace overscroll
+      const maxOff = Math.max(Math.round(count * 0.5), total - Math.max(10, Math.round(count * 0.35))); // Generous left overscroll
+      return { minOff, maxOff };
+    }
+
+    function centeredOffset(count) {
+      return -Math.round(count * 0.5);
+    }
+
+    function formatCountdown(tf) {
+      const sec = TF_SECONDS[tf || '1H'] || 3600;
+      const nowS = Math.floor(Date.now() / 1000);
+      const rem = Math.max(0, sec - (nowS % sec));
+      const h = Math.floor(rem / 3600);
+      const m = Math.floor((rem % 3600) / 60);
+      const s = rem % 60;
+      const pad2 = (n) => (n < 10 ? '0' : '') + n;
+      return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
+    }
 
     function stopInertia() {
       if (inertiaRafId !== null) {
         cancelAnimationFrame(inertiaRafId);
         inertiaRafId = null;
       }
+      if (jumpRafId !== null) {
+        cancelAnimationFrame(jumpRafId);
+        jumpRafId = null;
+      }
       panVel = 0;
+    }
+
+    function jumpToLatest() {
+      stopInertia();
+      const target = centeredOffset(state.visibleCount);
+      const startOff = state.rightOffset;
+      const delta = target - startOff;
+      if (Math.abs(delta) < 0.25) {
+        state.rightOffset = target;
+        draw();
+        return;
+      }
+      const startTs = performance.now();
+      const dur = 260;
+      const step = (ts) => {
+        const t = Math.min(1, (ts - startTs) / dur);
+        const eased = 1 - Math.pow(1 - t, 3);
+        state.rightOffset = startOff + delta * eased;
+        draw();
+        if (t < 1) jumpRafId = requestAnimationFrame(step);
+        else jumpRafId = null;
+      };
+      jumpRafId = requestAnimationFrame(step);
     }
 
     function scheduleDraw() {
@@ -216,11 +273,11 @@
         const dt = Math.min(48, Math.max(4, ts - prevTs)) / 16.667;
         prevTs = ts;
         const candles = TV.data.getCandles(state.symbol, state.timeframe);
-        const maxOff = Math.max(0, candles.length - Math.max(24, Math.min(candles.length, state.visibleCount)));
+        const { minOff, maxOff } = offsetBounds(candles.length, Math.max(24, Math.min(candles.length || 90, state.visibleCount)));
         state.rightOffset += panVel * dt;
-        if (state.rightOffset <= 0) { state.rightOffset = 0; panVel = 0; }
+        if (state.rightOffset <= minOff) { state.rightOffset = minOff; panVel = 0; }
         else if (state.rightOffset >= maxOff) { state.rightOffset = maxOff; panVel = 0; }
-        else { panVel *= Math.pow(0.91, dt); }
+        else { panVel *= Math.pow(0.92, dt); }
         draw();
         if (Math.abs(panVel) >= 0.03) {
           inertiaRafId = requestAnimationFrame(step);
@@ -244,21 +301,36 @@
       return TV.store.state.customTrendlines[getTrendKey()] || [];
     }
 
-    // Step-based nice tick scaling (1 / 2 / 5 × 10^n) with asset-aware decimal precision
-    function computeNiceTicks(pMin, pMax, targetCount, assetDecimals) {
+    // Snap a numeric price strictly to multiples of minTick (e.g. 0.005 for XAG/USD)
+    function snapToTick(price, minTick, decimals) {
+      if (!isFinite(price)) return price;
+      if (minTick && minTick > 0) {
+        const snapped = Math.round(price / minTick) * minTick;
+        return Number(snapped.toFixed(decimals !== undefined ? decimals : 3));
+      }
+      return decimals !== undefined ? Number(price.toFixed(decimals)) : price;
+    }
+
+    // Step-based nice tick scaling (1 / 2 / 5 × 10^n) with asset-aware decimal precision & minTick alignment
+    function computeNiceTicks(pMin, pMax, targetCount, assetDecimals, minTick) {
       const span = Math.max(1e-9, pMax - pMin);
       const count = Math.max(3, targetCount || 6);
       const rawStep = span / count;
       const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
       const norm = rawStep / mag;
       const factor = norm <= 1.25 ? 1 : norm <= 2.5 ? 2 : norm <= 6 ? 5 : 10;
-      const step = factor * mag;
+      let step = factor * mag;
+      if (minTick && minTick > 0) {
+        // Guarantee step is a clean multiple of minTick (e.g. 0.005, 0.010, 0.025, 0.050...)
+        step = Math.max(minTick, Math.ceil(step / minTick - 1e-9) * minTick);
+      }
       const stepDec = step < 1 ? Math.min(8, Math.ceil(-Math.log10(step) + 1e-9)) : 0;
-      const decimals = Math.max(assetDecimals || 2, stepDec);
+      const decimals = assetDecimals !== undefined ? assetDecimals : Math.max(2, stepDec);
       const first = Math.ceil(pMin / step) * step;
       const ticks = [];
       for (let v = first; v <= pMax + step * 1e-6; v += step) {
-        ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+        const val = Math.abs(v) < step * 1e-9 ? 0 : (minTick && minTick > 0 ? snapToTick(v, minTick, decimals) : v);
+        ticks.push(val);
         if (ticks.length > 16) break;
       }
       return { ticks, step, decimals };
@@ -329,12 +401,27 @@
       const c = themeColors();
       const asset = TV.data.getAsset(state.symbol);
       const candles = TV.data.getCandles(state.symbol, state.timeframe);
-      const ta = TV.ta.analyze(candles);
       const total = candles.length;
-      const count = Math.max(24, Math.min(total, state.visibleCount));
-      state.rightOffset = Math.max(0, Math.min(Math.max(0, total - count), state.rightOffset));
-      const end = total - Math.round(state.rightOffset);
-      const start = Math.max(0, end - count);
+      const ta = total > 0 ? TV.ta.analyze(candles) : null;
+      const count = Math.max(18, Math.min(Math.max(90, total), state.visibleCount));
+
+      // Non-disruptive live candle roll: if user panned away from live center, keep their historical view locked
+      if (lastTotalBars !== null && total > lastTotalBars && total - lastTotalBars <= 3) {
+        const distFromCenter = Math.abs(state.rightOffset - centeredOffset(count));
+        if (distFromCenter > 2) {
+          state.rightOffset += (total - lastTotalBars);
+        }
+      }
+      lastTotalBars = total;
+
+      const { minOff, maxOff } = offsetBounds(total, count);
+      state.rightOffset = Math.max(minOff, Math.min(maxOff, state.rightOffset));
+
+      // Signed logical window: rightOffset = -count*0.5 centers latest candle (total-1) at exactly 50% canvas width
+      const viewEnd = (total - 1) + 0.5 - state.rightOffset;
+      const viewStart = viewEnd - count;
+      const start = Math.max(0, Math.floor(viewStart));
+      const end = Math.max(start, Math.min(total, Math.ceil(viewEnd)));
       const vis = candles.slice(start, end);
       const m = layoutMetrics(w, h);
 
@@ -342,11 +429,12 @@
       ctx.fillStyle = c.bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Compute Dynamic Price Range (Auto-Scale fits all visible wicks/bodies & overlays proportionally)
+      // Compute Dynamic Price Range (Auto-Scale fits all visible wicks/bodies & overlays with ~12% top/bottom padding)
       let autoMin = Infinity;
       let autoMax = -Infinity;
       for (let i = start; i < end; i++) {
         const cd = candles[i];
+        if (!cd) continue;
         if (cd.low < autoMin) autoMin = cd.low;
         if (cd.high > autoMax) autoMax = cd.high;
         if (state.overlays.bb && ta.bb.upper[i] !== null) {
@@ -362,16 +450,27 @@
           autoMin = Math.min(autoMin, ta.donchianObj.lower[i]);
         }
       }
+      if (!isFinite(autoMin) && total > 0) {
+        const tail = candles.slice(Math.max(0, total - Math.min(30, total)));
+        tail.forEach((cd) => {
+          if (cd.low < autoMin) autoMin = cd.low;
+          if (cd.high > autoMax) autoMax = cd.high;
+        });
+      }
       if (state.levels) {
-        [state.levels.entry, state.levels.stopLoss, state.levels.tp1].forEach((lv) => {
+        [state.levels.entry, state.levels.stopLoss, state.levels.tp1, state.levels.tp2, state.levels.tp3].forEach((lv) => {
           if (lv !== null && lv !== undefined && isFinite(lv)) {
             autoMin = Math.min(autoMin, lv);
             autoMax = Math.max(autoMax, lv);
           }
         });
       }
-      if (!isFinite(autoMin) || !isFinite(autoMax) || autoMax === autoMin) { autoMin = 0; autoMax = 1; }
-      const padP = (autoMax - autoMin) * 0.08;
+      if (!isFinite(autoMin) || !isFinite(autoMax) || autoMax === autoMin) {
+        const assetFallback = asset && isFinite(asset.price) && asset.price > 0 ? asset.price : 1;
+        autoMin = assetFallback * 0.99;
+        autoMax = assetFallback * 1.01;
+      }
+      const padP = (autoMax - autoMin) * 0.12;
       autoMin -= padP;
       autoMax += padP;
 
@@ -382,20 +481,31 @@
         pMax = state.manualScaleMax;
       }
 
-      const rightMarginSlots = Math.max(4, Math.min(12, Math.round(count * 0.09)));
-      const totalSlots = count + rightMarginSlots;
-      const xFor = (globalIdx) => m.padL + ((globalIdx - start + 0.5) / totalSlots) * m.innerW;
+      const totalSlots = count;
+      const xFor = (globalIdx) => m.padL + ((globalIdx - viewStart + 0.5) / totalSlots) * m.innerW;
       const yFor = (price) => m.padT + (1 - (price - pMin) / (pMax - pMin)) * m.mainH;
       const idxForX = (x) => {
-        const raw = Math.floor(((x - m.padL) / m.innerW) * totalSlots) + start;
-        return Math.max(start, Math.min(end - 1, raw));
+        const raw = Math.floor(((x - m.padL) / m.innerW) * totalSlots + viewStart);
+        return Math.max(0, Math.min(Math.max(0, total - 1), raw));
       };
-      const priceForY = (y) => pMax - ((y - m.padT) / m.mainH) * (pMax - pMin);
+      const priceForY = (y) => {
+        const raw = pMax - ((y - m.padT) / m.mainH) * (pMax - pMin);
+        return asset && asset.minTick ? snapToTick(raw, asset.minTick, asset.decimals) : raw;
+      };
 
-      // Reset indicator hit boxes at the start of every frame
+      // Update floating "Jump to Latest" button visibility when latest candle is off-screen
+      if (jumpBtnEl && total > 0) {
+        const liveX = xFor(total - 1);
+        const isOffScreen = liveX < m.padL + 16 || liveX > m.padL + m.innerW - 16;
+        jumpBtnEl.style.display = isOffScreen ? 'inline-flex' : 'none';
+      }
+
+      // Reset indicator & draggable SL/TP hit boxes at the start of every frame
       state._indHits = [];
+      state._levelHits = [];
+      state._closePill = null;
       // Store mapping for mouse events
-      state._map = { start, end, count, totalSlots, rightMarginSlots, m, pMin, pMax, candles, ta, xFor, yFor, idxForX, priceForY, w, h };
+      state._map = { start, end, viewStart, viewEnd, count, totalSlots, rightMarginSlots: 0, m, pMin, pMax, candles, ta, xFor, yFor, idxForX, priceForY, w, h };
 
       // Grid & Right Price Axis (interactive 1/2/5×10^n step-scaled strip with clear separation)
       const axisX = w - m.padR;
@@ -409,7 +519,7 @@
       ctx.fillRect(axisX, m.padT, m.padR, h - m.padT - m.padB);
 
       const targetTicks = Math.max(4, Math.min(8, Math.floor(m.mainH / 46)));
-      const { ticks: priceTicks, decimals: tickDec } = computeNiceTicks(pMin, pMax, targetTicks, asset.decimals);
+      const { ticks: priceTicks, decimals: tickDec } = computeNiceTicks(pMin, pMax, targetTicks, asset.decimals, asset.minTick);
       ctx.strokeStyle = c.grid;
       ctx.lineWidth = 1;
       ctx.font = '10.5px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
@@ -434,19 +544,29 @@
         ctx.fillText(TV.data.formatPrice(val, tickDec), axisX + 7, gy + 3.5, m.padR - 10);
       }
 
-      // Vertical time grid
+      // Vertical time grid (includes projected future timestamps when panned past the latest candle)
       const vSteps = Math.max(4, Math.min(7, Math.floor(m.innerW / 120)));
+      const tfMs = (TF_SECONDS[state.timeframe] || 3600) * 1000;
+      const lastBarObj = candles[total - 1];
+      const firstBarObj = candles[0];
+      const emptyAnchorTs = Math.floor(Date.now() / tfMs) * tfMs;
       for (let v = 0; v <= vSteps; v++) {
-        const idx = Math.min(end - 1, start + Math.round((v / vSteps) * (count - 1)));
+        const idx = Math.round(viewStart + (v / vSteps) * (count - 1));
         const gx = xFor(idx);
+        if (gx < m.padL - 2 || gx > w - m.padR + 2) continue;
         ctx.beginPath();
         ctx.moveTo(gx, m.padT);
         ctx.lineTo(gx, h - m.padB);
         ctx.stroke();
-        if (candles[idx]) {
+        let ts = null;
+        if (idx >= 0 && idx < total && candles[idx]) ts = candles[idx].time;
+        else if (idx >= total && lastBarObj) ts = lastBarObj.time + (idx - (total - 1)) * tfMs;
+        else if (idx < 0 && firstBarObj) ts = firstBarObj.time + idx * tfMs;
+        else if (total === 0) ts = emptyAnchorTs + idx * tfMs;
+        if (ts !== null) {
           ctx.textAlign = v === 0 ? 'left' : v === vSteps ? 'right' : 'center';
           const labelX = v === 0 ? Math.max(m.padL + 2, gx - 16) : v === vSteps ? Math.min(w - m.padR - 2, gx + 16) : gx;
-          ctx.fillText(fmtTime(candles[idx].time, state.timeframe), labelX, h - 8);
+          ctx.fillText(fmtTime(ts, state.timeframe), labelX, h - 8);
         }
       }
 
@@ -456,6 +576,46 @@
       ctx.moveTo(w - m.padR, m.padT);
       ctx.lineTo(w - m.padR, h - m.padB);
       ctx.stroke();
+
+      // Persistent viewport when 0 bars exist: grid, Y-axis, X-axis, crosshair & drag stay fully active!
+      if (total === 0 || !ta) {
+        const cx = m.padL + m.innerW / 2;
+        const cy = m.padT + m.mainH / 2;
+        ctx.save();
+        const isUnavail = TV.live && TV.live.getXagStatus && state.symbol === 'XAG/USD' && TV.live.getXagStatus().state === 'reconnecting';
+        const statusMsg = isUnavail
+          ? `Live ${state.symbol} stream temporarily unavailable — grid & axes active`
+          : `Waiting for live ${state.symbol} (${state.timeframe}) feed — grid & axes active`;
+        ctx.font = '600 12px Inter, -apple-system, sans-serif';
+        const tw = Math.min(m.innerW - 24, ctx.measureText(statusMsg).width + 28);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.strokeStyle = isUnavail ? 'rgba(245, 158, 11, 0.55)' : 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(cx - tw / 2, cy - 18, tw, 36, 8);
+        else ctx.rect(cx - tw / 2, cy - 18, tw, 36);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = isUnavail ? '#fbbf24' : '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.fillText(statusMsg, cx, cy + 4, tw - 16);
+        ctx.restore();
+        // Keep interactive crosshair & price-axis tooltip active on the empty persistent grid
+        if (state.hoverX !== null && state.hoverY !== null && state.hoverX >= m.padL && state.hoverX <= w - m.padR && state.hoverY >= m.padT && state.hoverY <= m.padT + m.mainH) {
+          ctx.save();
+          ctx.strokeStyle = c.cross;
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(m.padL, state.hoverY); ctx.lineTo(w - m.padR, state.hoverY);
+          ctx.moveTo(state.hoverX, m.padT); ctx.lineTo(state.hoverX, h - m.padB);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const hp = priceForY(state.hoverY);
+          drawAxisBadge(ctx, w - m.padR, m.padR, state.hoverY, TV.data.formatPrice(hp, tickDec), c.crossBg, c.crossText, m.padT, m.padT + m.mainH);
+          ctx.restore();
+        }
+        return;
+      }
 
       // Clip main price region
       ctx.save();
@@ -519,11 +679,174 @@
         ta.sr.resistances.forEach((r) => drawLevel(ctx, yFor(r.avg), m.padL, w - m.padR, c.res, `R ${TV.data.formatPrice(r.avg, asset.decimals)} (${r.touches}x)`));
       }
 
-      // Signal Entry / SL / TP Levels
+      // Signal / Active Position Entry Tag + Click-to-Add SL/TP Popover + Draggable SL/TP1-TP3 Handles
+      state._entryTagHit = null;
+      state._levelRemoveHits = [];
       if (state.levels) {
-        if (state.levels.entry) drawLevel(ctx, yFor(state.levels.entry), m.padL, w - m.padR, '#3b82f6', `ENTRY ${TV.data.formatPrice(state.levels.entry, asset.decimals)}`, true);
-        if (state.levels.stopLoss) drawLevel(ctx, yFor(state.levels.stopLoss), m.padL, w - m.padR, c.bear, `SL ${TV.data.formatPrice(state.levels.stopLoss, asset.decimals)}`, true);
-        if (state.levels.tp1) drawLevel(ctx, yFor(state.levels.tp1), m.padL, w - m.padR, c.bull, `TP ${TV.data.formatPrice(state.levels.tp1, asset.decimals)}`, true);
+        const lv = state.levels;
+        const isShortPos = String(lv.side || '').toUpperCase() === 'SHORT';
+        const entryCol = isShortPos ? '#f97316' : '#10b981';
+        const liveAssetPx = asset ? asset.price : lv.entry;
+        const qtyVal = Number(lv.qty) || 0;
+        const livePnl = qtyVal > 0 ? (isShortPos ? (lv.entry - liveAssetPx) * qtyVal : (liveAssetPx - lv.entry) * qtyVal) : null;
+
+        if (lv.entry) {
+          const ey = yFor(lv.entry);
+          drawLevel(ctx, ey, m.padL, w - m.padR, entryCol, `${isShortPos ? 'SHORT' : 'LONG'} ${TV.data.formatPrice(lv.entry, asset.decimals)}`, true);
+          // Compact TradingView-style Entry Price Tag (Side · Qty · Unrealized P&L · + · ×)
+          if (state.onClosePosition && ey >= m.padT + 10 && ey <= m.padT + m.mainH - 10) {
+            const pnlTxt = livePnl !== null ? ` ${(livePnl >= 0 ? '+' : '')}${TV.data.formatCurrency(livePnl)}` : '';
+            const qtyTxt = qtyVal > 0 ? ` ${qtyVal >= 1 ? qtyVal.toFixed(2) : qtyVal.toFixed(4)}` : '';
+            const tagTxt = `${isShortPos ? 'SHORT' : 'LONG'}${qtyTxt}${pnlTxt}`;
+            ctx.save();
+            ctx.font = 'bold 10px Inter, -apple-system, sans-serif';
+            const textW = ctx.measureText(tagTxt).width;
+            const addW = state.onLevelChange ? 22 : 0;
+            const clsW = 22;
+            const totalW = textW + 14 + addW + clsW;
+            const th = 20;
+            const tx = Math.max(m.padL + 8, w - m.padR - totalW - 8);
+            const ty = ey - th / 2;
+            ctx.fillStyle = 'rgba(11, 15, 25, 0.94)';
+            ctx.strokeStyle = entryCol;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(tx, ty, totalW, th, 4);
+            else ctx.rect(tx, ty, totalW, th);
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = livePnl !== null ? (livePnl >= 0 ? '#6ee7b7' : '#fca5a5') : '#f8fafc';
+            ctx.textAlign = 'left';
+            ctx.fillText(tagTxt, tx + 7, ty + 13.5);
+            if (addW > 0) {
+              const ax = tx + textW + 14;
+              ctx.fillStyle = '#0ea5e9';
+              ctx.fillRect(ax, ty, addW, th);
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.fillText('+', ax + addW / 2, ty + 13.5);
+              state._entryTagHit = { x: tx, y: ty, w: totalW - clsW, h: th, anchorX: ax, anchorY: ty + th + 4 };
+            }
+            const cx = tx + totalW - clsW;
+            ctx.fillStyle = '#dc2626';
+            ctx.fillRect(cx, ty, clsW, th);
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.fillText('×', cx + clsW / 2, ty + 13.5);
+            ctx.restore();
+            state._closePill = { x: cx, y: ty, w: clsW, h: th };
+          }
+        }
+
+        // Helper to draw draggable SL / TP1-TP3 handles with remove (×) & live drag readout
+        const drawHandle = (key, label, priceVal, color) => {
+          if (!priceVal || !isFinite(priceVal)) return;
+          const hy = yFor(priceVal);
+          drawLevel(ctx, hy, m.padL, w - m.padR, color, `${state.onLevelChange ? '⇅ ' : ''}${label} ${TV.data.formatPrice(priceVal, asset.decimals)}`, true);
+          if (!state.onLevelChange) return;
+          state._levelHits.push({ key, y: hy });
+          const clamped = hy >= m.padT + 9 && hy <= m.padT + m.mainH - 9;
+          if (!clamped) return;
+          const hw = 18, hh = 18;
+          const hx = w - m.padR - hw - 6;
+          const hyTop = hy - hh / 2;
+          ctx.save();
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(hx, hyTop, hw, hh, 4);
+          else ctx.rect(hx, hyTop, hw, hh);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 10px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('×', hx + hw / 2, hyTop + 12.5);
+          ctx.restore();
+          state._levelRemoveHits.push({ key, x: hx, y: hyTop, w: hw, h: hh });
+
+          // Live floating readout while dragging (target price · distance % & $ · est P&L · R:R)
+          if (state.draggingLevel === key && lv.entry) {
+            const distDollar = priceVal - lv.entry;
+            const distPct = (distDollar / lv.entry) * 100;
+            const estPnl = qtyVal > 0 ? (isShortPos ? (lv.entry - priceVal) * qtyVal : (priceVal - lv.entry) * qtyVal) : null;
+            const slRef = key === 'stopLoss' ? priceVal : lv.stopLoss;
+            const tpRef = key === 'stopLoss' ? lv.tp1 : priceVal;
+            const rrStr = slRef && tpRef && Math.abs(lv.entry - slRef) > 0
+              ? ` · R:R 1:${(Math.abs(tpRef - lv.entry) / Math.abs(lv.entry - slRef)).toFixed(2)}`
+              : '';
+            const distSign = distDollar >= 0 ? '+' : '-';
+            const distStr = `${distSign}$${Math.abs(distDollar).toFixed(asset.decimals)} / ${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%`;
+            const clampMsg = state._clampWarn ? (isShortPos ? (key === 'stopLoss' ? ' ⚠ SL > entry' : ' ⚠ TP < entry') : (key === 'stopLoss' ? ' ⚠ SL < entry' : ' ⚠ TP > entry')) : '';
+            const readout = `${label} ${TV.data.formatPrice(priceVal, asset.decimals)} (${distStr})${estPnl !== null ? ` · Est ${estPnl >= 0 ? '+' : ''}${TV.data.formatCurrency(estPnl)}` : ''}${rrStr}${clampMsg}`;
+            ctx.save();
+            ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
+            const rw = ctx.measureText(readout).width + 16;
+            const rx = Math.max(m.padL + 8, hx - rw - 8);
+            const ry = Math.max(m.padT + 4, hy - 11);
+            ctx.fillStyle = 'rgba(7, 12, 22, 0.96)';
+            ctx.strokeStyle = state._clampWarn ? '#f59e0b' : color;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(rx, ry, rw, 22, 5);
+            else ctx.rect(rx, ry, rw, 22);
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = state._clampWarn ? '#fbbf24' : '#f8fafc';
+            ctx.textAlign = 'left';
+            ctx.fillText(readout, rx + 8, ry + 14.5);
+            ctx.restore();
+          }
+        };
+
+        drawHandle('stopLoss', 'SL', lv.stopLoss, c.bear);
+        drawHandle('tp1', lv.tp2 || lv.tp3 ? 'TP1' : 'TP', lv.tp1, '#10b981');
+        drawHandle('tp2', 'TP2', lv.tp2, '#14b8a6');
+        drawHandle('tp3', 'TP3', lv.tp3, '#06b6d4');
+      }
+
+      // Persisted Strategy Builder Buy / Sell Trade Entry Markers (timestamp-pinned to exact OHLC bars)
+      if (Array.isArray(state.markers) && state.markers.length && candles.length) {
+        const findBarIdx = (ts) => {
+          if (!isFinite(ts)) return -1;
+          let best = -1, bestDiff = Infinity;
+          for (let i = 0; i < candles.length; i++) {
+            const diff = Math.abs(candles[i].time - ts);
+            if (diff < bestDiff) { bestDiff = diff; best = i; }
+          }
+          return best;
+        };
+        state.markers.forEach((mk) => {
+          const ei = findBarIdx(Number(mk.time));
+          if (ei < 0 || ei < start - 2 || ei > end + 2) return;
+          const x = xFor(ei);
+          const isBuy = String(mk.side || '').toLowerCase() !== 'sell' && String(mk.side || '').toLowerCase() !== 'short';
+          const bar = candles[ei];
+          const py = isBuy ? Math.min(m.padT + m.mainH - 12, yFor(bar ? bar.low : mk.price) + 12) : Math.max(m.padT + 12, yFor(bar ? bar.high : mk.price) - 12);
+          ctx.save();
+          ctx.fillStyle = isBuy ? c.bull : c.bear;
+          ctx.beginPath();
+          if (isBuy) {
+            ctx.moveTo(x, py - 8); ctx.lineTo(x - 6, py + 3); ctx.lineTo(x + 6, py + 3);
+          } else {
+            ctx.moveTo(x, py + 8); ctx.lineTo(x - 6, py - 3); ctx.lineTo(x + 6, py - 3);
+          }
+          ctx.closePath(); ctx.fill();
+          ctx.font = 'bold 9.5px Inter, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(isBuy ? 'BUY' : 'SELL', x, isBuy ? py + 13 : py - 7);
+          if (mk.exitTime) {
+            const xi = findBarIdx(Number(mk.exitTime));
+            if (xi >= 0 && xi >= start - 2 && xi <= end + 2) {
+              const ex = xFor(xi);
+              const eBar = candles[xi];
+              const ey = yFor(mk.exitPrice || (eBar ? eBar.close : mk.price));
+              ctx.strokeStyle = Number(mk.pnl || 0) >= 0 ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)';
+              ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+              ctx.beginPath(); ctx.moveTo(x, yFor(mk.price || (bar ? bar.close : 0))); ctx.lineTo(ex, ey); ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.fillStyle = Number(mk.pnl || 0) >= 0 ? c.bull : c.bear;
+              ctx.beginPath(); ctx.arc(ex, ey, 3.5, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          ctx.restore();
+        });
       }
 
       // Auto Trendline & Regression Channel
@@ -554,24 +877,26 @@
       const bodyW = Math.max(2, Math.min(16, stepW * 0.64));
 
       if (state.chartType === 'line') {
-        ctx.beginPath();
-        vis.forEach((cd, i) => {
-          const x = xFor(start + i);
-          const y = yFor(cd.close);
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        });
-        ctx.strokeStyle = c.line;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        // Area fill
-        ctx.lineTo(xFor(end - 1), m.padT + m.mainH);
-        ctx.lineTo(xFor(start), m.padT + m.mainH);
-        ctx.closePath();
-        const grad = ctx.createLinearGradient(0, m.padT, 0, m.padT + m.mainH);
-        grad.addColorStop(0, c.lineFill);
-        grad.addColorStop(1, 'rgba(59,130,246,0)');
-        ctx.fillStyle = grad;
-        ctx.fill();
+        if (vis.length > 0) {
+          ctx.beginPath();
+          vis.forEach((cd, i) => {
+            const x = xFor(start + i);
+            const y = yFor(cd.close);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.strokeStyle = c.line;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          // Area fill
+          ctx.lineTo(xFor(start + vis.length - 1), m.padT + m.mainH);
+          ctx.lineTo(xFor(start), m.padT + m.mainH);
+          ctx.closePath();
+          const grad = ctx.createLinearGradient(0, m.padT, 0, m.padT + m.mainH);
+          grad.addColorStop(0, c.lineFill);
+          grad.addColorStop(1, 'rgba(59,130,246,0)');
+          ctx.fillStyle = grad;
+          ctx.fill();
+        }
       } else if (state.chartType === 'bar') {
         vis.forEach((cd, i) => {
           const x = xFor(start + i);
@@ -903,6 +1228,22 @@
       placed.sort((a, b) => a.prio - b.prio).forEach((b) => {
         drawAxisBadge(ctx, w - m.padR, m.padR, b.y, b.txt, b.bg, '#ffffff', m.padT, m.padT + m.mainH);
       });
+      // Live candle countdown timer directly beneath live price badge on the right axis
+      if (last) {
+        const lyLive = Math.max(m.padT + 9, Math.min(m.padT + m.mainH - 27, yFor(last.close)));
+        const tagCol = last.close >= last.open ? c.bull : c.bear;
+        const cdStr = formatCountdown(state.timeframe);
+        ctx.save();
+        ctx.fillStyle = tagCol;
+        ctx.globalAlpha = 0.85;
+        ctx.fillRect(w - m.padR + 3, lyLive + 9, Math.max(44, m.padR - 6), 13);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 9px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
+        ctx.fillText('⏱ ' + cdStr, w - m.padR + 9, lyLive + 18.5);
+        ctx.restore();
+      }
 
       // On-canvas clickable AUTO badge on right axis when manual vertical scale is active
       if (!state.autoScale) {
@@ -1398,6 +1739,7 @@
         if (opts.showIndicatorControls !== false) saveOverlays(state.overlays);
         if (typeof syncIndBar === 'function') syncIndBar();
         if (typeof opts.onOverlayChange === 'function') opts.onOverlayChange(hit.key, false);
+        closeLevelPopover();
         closeIndCtxMenu();
         if (TV.store && TV.store.toast) TV.store.toast(`Removed ${hit.label} from chart`, 'info');
         draw();
@@ -1409,6 +1751,7 @@
         });
         if (opts.showIndicatorControls !== false) saveOverlays(state.overlays);
         if (typeof syncIndBar === 'function') syncIndBar();
+        closeLevelPopover();
         closeIndCtxMenu();
         if (TV.store && TV.store.toast) TV.store.toast('Removed all indicators from chart', 'info');
         draw();
@@ -1440,6 +1783,29 @@
       state.hoverX = p.x;
       state.hoverY = p.y;
 
+      // Dragging an active SL / TP line vertically with direction-aware clamping (never crosses entry!)
+      if (state.draggingLevel && state._map && state.levels) {
+        let nextPrice = state._map.priceForY(p.y);
+        const lv = state.levels;
+        const assetObj = TV.data.getAsset(state.symbol);
+        const step = (assetObj && assetObj.minTick) ? assetObj.minTick : Math.max(0.0001, (lv.entry || 1) * 0.0005);
+        const isShortPos = String(lv.side || '').toUpperCase() === 'SHORT';
+        state._clampWarn = false;
+        if (lv.entry && isFinite(nextPrice) && nextPrice > 0) {
+          if (state.draggingLevel === 'stopLoss') {
+            if (!isShortPos && nextPrice >= lv.entry - step) { nextPrice = lv.entry - step; state._clampWarn = true; }
+            if (isShortPos && nextPrice <= lv.entry + step) { nextPrice = lv.entry + step; state._clampWarn = true; }
+          } else {
+            if (!isShortPos && nextPrice <= lv.entry + step) { nextPrice = lv.entry + step; state._clampWarn = true; }
+            if (isShortPos && nextPrice >= lv.entry - step) { nextPrice = lv.entry - step; state._clampWarn = true; }
+          }
+          state.levels = { ...state.levels, [state.draggingLevel]: Number(nextPrice.toFixed(assetObj ? assetObj.decimals : 2)) };
+          canvas.style.cursor = 'ns-resize';
+          scheduleDraw();
+          return;
+        }
+      }
+
       // Direct canvas drag-to-move or reshape a selected drawing
       if (state.draggingDraw && state._map) {
         const d = state.draggingDraw;
@@ -1468,9 +1834,12 @@
         }
       }
 
-      // Update cursor hint when hovering over the vertical price scale, indicator, or drawn object
-      if (!state.isScalingPrice && !state.isDragging) {
-        if (isOnPriceAxis(p)) canvas.style.cursor = 'ns-resize';
+      // Update cursor hint when hovering over the vertical price scale, SL/TP line, close pill, indicator, or drawn object
+      if (!state.isScalingPrice && !state.isDragging && !state.draggingLevel) {
+        const overLevel = (state._levelHits || []).some((lh) => p.x >= (state._map ? state._map.m.padL : 0) && p.x <= (state._map ? state._map.w - state._map.m.padR : 9999) && Math.abs(p.y - lh.y) <= 7);
+        const overClose = state._closePill && p.x >= state._closePill.x && p.x <= state._closePill.x + state._closePill.w && p.y >= state._closePill.y && p.y <= state._closePill.y + state._closePill.h;
+        if (overClose) canvas.style.cursor = 'pointer';
+        else if (overLevel || isOnPriceAxis(p)) canvas.style.cursor = 'ns-resize';
         else if (state.drawMode) canvas.style.cursor = 'cell';
         else if (hitTestIndicator(p)) canvas.style.cursor = 'pointer';
         else if (hitTestDrawing(p)) canvas.style.cursor = 'move';
@@ -1521,6 +1890,37 @@
 
     const onDown = (e) => {
       const p = getPos(e);
+      // Clickable on-chart "×" remove button on an individual SL / TP handle (clears level without closing position)
+      const rmHit = (state._levelRemoveHits || []).find((rh) => p.x >= rh.x && p.x <= rh.x + rh.w && p.y >= rh.y && p.y <= rh.y + rh.h);
+      if (rmHit && state.onLevelChange) {
+        state.levels = { ...state.levels, [rmHit.key]: null };
+        state.onLevelChange(rmHit.key, null);
+        draw();
+        return;
+      }
+      // Clickable "+" button on the entry tag opens contextual click-to-add SL/TP popover
+      if (state._entryTagHit && state.onLevelChange && p.x >= state._entryTagHit.x && p.x <= state._entryTagHit.x + state._entryTagHit.w && p.y >= state._entryTagHit.y && p.y <= state._entryTagHit.y + state._entryTagHit.h) {
+        openLevelPopover(state._entryTagHit);
+        return;
+      }
+      // Clickable on-chart "✕ Close Trade" chip liquidates linked active position immediately
+      if (state._closePill && state.onClosePosition && p.x >= state._closePill.x && p.x <= state._closePill.x + state._closePill.w && p.y >= state._closePill.y && p.y <= state._closePill.y + state._closePill.h) {
+        state.onClosePosition(state.symbol);
+        return;
+      }
+      // Pressing on an active SL / TP line initiates smooth vertical drag-to-modify
+      if (state.onLevelChange && state._map && (state._levelHits || []).length && p.x < state._map.w - state._map.m.padR) {
+        const nearLvl = state._levelHits.find((lh) => Math.abs(p.y - lh.y) <= 8);
+        if (nearLvl) {
+          stopInertia();
+          state.draggingLevel = nearLvl.key;
+          canvas.style.cursor = 'ns-resize';
+          if (e.pointerId !== undefined && canvas.setPointerCapture) {
+            try { canvas.setPointerCapture(e.pointerId); state._capPtrId = e.pointerId; } catch (_) {}
+          }
+          return;
+        }
+      }
       // Clickable on-canvas AUTO reset pill when manual price scale is active
       if (state._autoPill && p.x >= state._autoPill.x && p.x <= state._autoPill.x + state._autoPill.w && p.y >= state._autoPill.y && p.y <= state._autoPill.y + state._autoPill.h) {
         resetAutoScale();
@@ -1596,6 +1996,7 @@
       }
 
       // Click active indicator legend/line in cursor mode to open Remove context menu
+      closeLevelPopover();
       closeIndCtxMenu();
       const indHit = hitTestIndicator(p);
       if (indHit) {
@@ -1636,6 +2037,17 @@
         state._capPtrId = null;
       }
       const wasPanning = state.isDragging && !state.drawMode;
+      if (state.draggingLevel) {
+        const draggedKey = state.draggingLevel;
+        const draggedVal = state.levels ? state.levels[draggedKey] : null;
+        state.draggingLevel = null;
+        state._clampWarn = false;
+        if (state.onLevelChange && draggedVal !== null && isFinite(draggedVal)) {
+          state.onLevelChange(draggedKey, draggedVal);
+        }
+        draw();
+        return;
+      }
       state.isDragging = false;
       state.isScalingPrice = false;
       if (state.draggingDraw) {
@@ -1674,6 +2086,11 @@
     };
 
     const onTouchMove = (e) => {
+      if (state.draggingLevel) {
+        // Suspend chart pan/zoom while actively dragging an SL/TP handle on touch devices
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
       if (!e.touches.length) return;
       const rect = canvas.getBoundingClientRect();
       if (e.touches.length === 2 && pinchDist !== null) {
@@ -1709,6 +2126,56 @@
       }
     };
     const onLeave = () => { state.hoverX = null; state.hoverY = null; state.isDragging = false; state.isScalingPrice = false; state.draggingDraw = null; draw(); };
+    // Contextual Click-to-Add SL/TP popover anchored to the entry price tag
+    let levelPopEl = null;
+    function closeLevelPopover() {
+      if (levelPopEl && levelPopEl.parentNode) levelPopEl.remove();
+      levelPopEl = null;
+    }
+    function openLevelPopover(anchor) {
+      closeLevelPopover();
+      const parent = canvas.parentElement;
+      if (!parent || !state.levels || !state.levels.entry) return;
+      const lv = state.levels;
+      const isShort = String(lv.side || '').toUpperCase() === 'SHORT';
+      const entry = lv.entry;
+      const aObj = TV.data.getAsset(state.symbol);
+      const dec = aObj ? aObj.decimals : 2;
+      const risk = Math.max((aObj && aObj.minTick) || 0.01, entry * 0.02);
+      const pop = document.createElement('div');
+      pop.className = 'ind-ctx-menu';
+      pop.style.left = Math.max(8, Math.min(parent.clientWidth - 190, anchor.anchorX - 120)) + 'px';
+      pop.style.top = Math.max(8, anchor.anchorY) + 'px';
+      pop.style.zIndex = '24';
+      pop.style.minWidth = '175px';
+      const items = [
+        { k: 'stopLoss', lbl: 'Add Stop Loss (SL)', val: Number((isShort ? entry + risk : entry - risk).toFixed(dec)), col: '#ef4444', exists: Boolean(lv.stopLoss) },
+        { k: 'tp1', lbl: 'Add TP1 (1.5R)', val: Number((isShort ? entry - risk * 1.5 : entry + risk * 1.5).toFixed(dec)), col: '#10b981', exists: Boolean(lv.tp1) },
+        { k: 'tp2', lbl: 'Add TP2 (2.5R)', val: Number((isShort ? entry - risk * 2.5 : entry + risk * 2.5).toFixed(dec)), col: '#14b8a6', exists: Boolean(lv.tp2) },
+        { k: 'tp3', lbl: 'Add TP3 (3.5R)', val: Number((isShort ? entry - risk * 3.5 : entry + risk * 3.5).toFixed(dec)), col: '#06b6d4', exists: Boolean(lv.tp3) }
+      ].filter((it) => !it.exists);
+      if (!items.length) {
+        pop.innerHTML = `<div class="icm-head">All SL / TP1–TP3 Active</div><div class="text-muted" style="font-size:11px;padding:6px 8px">Drag lines vertically or click × on any handle to clear.</div>`;
+      } else {
+        pop.innerHTML = `<div class="icm-head">${isShort ? 'SHORT' : 'LONG'} Quick Levels</div>` +
+          items.map((it) => `<button type="button" class="icm-btn" data-add-lv="${it.k}" data-add-val="${it.val}" style="color:${it.col}">${it.lbl} <span class="mono" style="margin-left:auto;opacity:.85">${TV.data.formatPrice(it.val, dec)}</span></button>`).join('');
+      }
+      pop.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      pop.querySelectorAll('[data-add-lv]').forEach((b) => {
+        b.onclick = () => {
+          const k = b.dataset.addLv, val = Number(b.dataset.addVal);
+          state.levels = { ...state.levels, [k]: val };
+          if (state.onLevelChange) state.onLevelChange(k, val);
+          closeLevelPopover();
+          draw();
+        };
+      });
+      parent.appendChild(pop);
+      levelPopEl = pop;
+      const escClose = (ev) => { if (ev.key === 'Escape') { closeLevelPopover(); window.removeEventListener('keydown', escClose); } };
+      window.addEventListener('keydown', escClose);
+    }
+
     const onKeyDown = (e) => {
       if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedDrawIdx >= 0) {
         const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
@@ -1833,16 +2300,19 @@
       const candles = TV.data.getCandles(state.symbol, state.timeframe);
       const total = candles.length || 180;
       const oldCount = state.visibleCount;
-      const nextCount = Math.max(18, Math.min(total, Math.round(oldCount * factor)));
+      const nextCount = Math.max(18, Math.min(Math.max(120, total), Math.round(oldCount * factor)));
       if (nextCount === oldCount) return;
 
-      // Keep candle under cursor visually anchored while zooming
+      // Lock exact floating bar index under cursor/midpoint so zoom never resets pan offset
       if (state._map && anchorX !== undefined && anchorX !== null) {
         const rel = Math.max(0, Math.min(1, (anchorX - state._map.m.padL) / (state._map.m.innerW || 1)));
-        const rightRatio = 1 - rel;
-        const deltaCount = oldCount - nextCount;
-        state.rightOffset = Math.max(0, Math.min(total - nextCount, Math.round(state.rightOffset + deltaCount * rightRatio)));
+        const anchorIdx = state._map.viewStart + rel * oldCount;
+        const nextViewStart = anchorIdx - rel * nextCount;
+        const nextViewEnd = nextViewStart + nextCount;
+        state.rightOffset = (total - 1) + 0.5 - nextViewEnd;
       }
+      const { minOff, maxOff } = offsetBounds(total, nextCount);
+      state.rightOffset = Math.max(minOff, Math.min(maxOff, state.rightOffset));
       state.visibleCount = nextCount;
       updateZoomLabel();
       draw();
@@ -1860,12 +2330,13 @@
         zoomPriceScale(effectiveFactor, state._map.priceForY(p.y));
         return;
       }
-      // Horizontal trackpad scroll pans smoothly across history
+      // Horizontal trackpad scroll pans smoothly across history and future whitespace
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15 && Math.abs(e.deltaX) > 2) {
         const candles = TV.data.getCandles(state.symbol, state.timeframe);
-        const shift = Math.round(e.deltaX * 0.14);
-        if (shift !== 0) {
-          state.rightOffset = Math.max(0, Math.min(candles.length - state.visibleCount, state.rightOffset - shift));
+        const shift = e.deltaX * 0.16;
+        if (Math.abs(shift) > 0.05) {
+          const { minOff, maxOff } = offsetBounds(candles.length, state.visibleCount);
+          state.rightOffset = Math.max(minOff, Math.min(maxOff, state.rightOffset - shift));
           draw();
         }
         return;
@@ -1899,7 +2370,7 @@
         }
       }
       state.visibleCount = defaultVisible;
-      state.rightOffset = 0;
+      state.rightOffset = centeredOffset(defaultVisible);
       state.autoScale = true;
       state.manualScaleMin = null;
       state.manualScaleMax = null;
@@ -1949,11 +2420,11 @@
       zoomBar.addEventListener('mousedown', (e) => e.stopPropagation());
       zoomBar.querySelector('[data-cz="in"]').onclick = (e) => {
         e.stopPropagation();
-        applySmoothZoom(0.76, state._map ? state._map.m.padL + state._map.m.innerW * 0.78 : null);
+        applySmoothZoom(0.76, state._map ? state._map.m.padL + state._map.m.innerW * 0.5 : null);
       };
       zoomBar.querySelector('[data-cz="out"]').onclick = (e) => {
         e.stopPropagation();
-        applySmoothZoom(1.30, state._map ? state._map.m.padL + state._map.m.innerW * 0.78 : null);
+        applySmoothZoom(1.30, state._map ? state._map.m.padL + state._map.m.innerW * 0.5 : null);
       };
       autoBtnEl.onclick = (e) => {
         e.stopPropagation();
@@ -1963,6 +2434,25 @@
         e.stopPropagation();
         onDblClick();
       };
+      // Inject subtle floating "Jump to Latest" button when the latest candle is panned off-screen
+      const oldJump = parent.querySelector('.chart-jump-live');
+      if (oldJump) oldJump.remove();
+      jumpBtnEl = document.createElement('button');
+      jumpBtnEl.type = 'button';
+      jumpBtnEl.className = 'chart-jump-live';
+      jumpBtnEl.title = 'Re-center latest live candle';
+      jumpBtnEl.setAttribute('aria-label', 'Jump to latest live candle');
+      jumpBtnEl.textContent = '→ Live';
+      jumpBtnEl.style.display = 'none';
+      jumpBtnEl.addEventListener('mousedown', (e) => e.stopPropagation());
+      jumpBtnEl.onclick = (e) => { e.stopPropagation(); jumpToLatest(); };
+      parent.appendChild(jumpBtnEl);
+
+      // Clean 1s live countdown repaint pulse (non-disruptive)
+      const countdownTimer = setInterval(() => {
+        if (document.body.contains(canvas)) scheduleDraw();
+      }, 1000);
+      state._countdownTimer = countdownTimer;
       parent.appendChild(zoomBar);
       updateZoomLabel();
     }
@@ -1975,6 +2465,7 @@
         if (m) m.style.display = 'none';
       }
       if (indCtxMenu && !indCtxMenu.contains(e.target) && e.target !== canvas) {
+        closeLevelPopover();
         closeIndCtxMenu();
       }
     };
@@ -2363,7 +2854,8 @@
       setSymbol(sym) {
         stopInertia();
         state.symbol = sym;
-        state.rightOffset = 0;
+        lastTotalBars = null;
+        state.rightOffset = centeredOffset(state.visibleCount);
         state.pendingPoint = null;
         state.selectedDrawIdx = -1;
         if (TV.live && TV.live.setActiveStream) TV.live.setActiveStream(sym, state.timeframe);
@@ -2372,16 +2864,23 @@
       setTimeframe(tf) {
         stopInertia();
         state.timeframe = tf;
-        state.rightOffset = 0;
+        lastTotalBars = null;
+        state.rightOffset = centeredOffset(state.visibleCount);
         state.pendingPoint = null;
         state.selectedDrawIdx = -1;
         if (TV.live && TV.live.setActiveStream) TV.live.setActiveStream(state.symbol, tf);
         resetAutoScale();
       },
+      jumpToLatest,
       resetAutoScale,
       zoomPriceScale,
       setType(t) { state.chartType = t; draw(); },
       setLevels(lv) { state.levels = lv; draw(); },
+      setMarkers(list) { state.markers = Array.isArray(list) ? list : []; draw(); },
+      setCallbacks(cb) {
+        if (cb && typeof cb.onLevelChange === 'function') state.onLevelChange = cb.onLevelChange;
+        if (cb && typeof cb.onClosePosition === 'function') state.onClosePosition = cb.onClosePosition;
+      },
       setOverlay(key, val) {
         state.overlays[key] = val;
         if (opts.showIndicatorControls !== false) saveOverlays(state.overlays);
@@ -2417,6 +2916,8 @@
       destroy() {
         stopInertia();
         if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+        if (state._countdownTimer) { clearInterval(state._countdownTimer); state._countdownTimer = null; }
+        if (jumpBtnEl && jumpBtnEl.parentNode) jumpBtnEl.remove();
         canvas.removeEventListener('pointerdown', onAxisPointerDown);
         canvas.removeEventListener('pointermove', onAxisPointerMove);
         canvas.removeEventListener('pointerup', onAxisPointerUp);
@@ -2432,6 +2933,7 @@
         canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('dblclick', onDblClick);
         canvas.removeEventListener('contextmenu', onContextMenu);
+        closeLevelPopover();
         closeIndCtxMenu();
         if (zoomBar && zoomBar.parentNode) zoomBar.remove();
         if (indBar && indBar.parentNode) indBar.remove();
@@ -2512,14 +3014,14 @@
     ctx.font = '11px Inter, -apple-system, sans-serif';
     ctx.fillText(`${idea.isLive ? '● LIVE ' + idea.dataSource : 'Simulated Data'} · Spot ${TV.data.formatPrice(idea.price, asset.decimals)} · Generated ${new Date().toLocaleTimeString()} · Educational Only (No Auto-Trading)`, 32, 38);
 
-    // Bias pill on header right (clearly marks SUPPRESSED when R:R < 1:3!)
+    // Bias pill on header right (clearly marks HOLD when R:R < 1:2!)
     const isSuppressed = idea.suppressed === true || !idea.meetsMinRR;
     const pillCol = isSuppressed ? '#f59e0b' : idea.biasClass === 'bull' ? '#10b981' : '#ef4444';
     const pillText = isSuppressed
-      ? `NO SIGNAL · R:R < 1:3`
+      ? `WAIT · R:R < 1:2`
       : idea.action === 'BUY'
-      ? `LONG / BUY (1:${(idea.rr || 3).toFixed(1)} R:R)`
-      : `SHORT / SELL (1:${(idea.rr || 3).toFixed(1)} R:R)`;
+      ? `LONG / BUY (1:${(idea.rr || 2).toFixed(1)} R:R)`
+      : `SHORT / SELL (1:${(idea.rr || 2).toFixed(1)} R:R)`;
     ctx.font = 'bold 11px Inter, -apple-system, sans-serif';
     const pw = ctx.measureText(pillText).width + 22;
     ctx.fillStyle = pillCol + '28';
@@ -2692,41 +3194,51 @@
           { y: yTP2, price: idea.tp2, color: '#10b981', label: 'TP2', subTag: `${pctFmt(idea.tp2Pct)} · ${idea.tp2R.toFixed(1)}R (${idea.tp2Src})`, isEntry: false },
           { y: yTP1, price: idea.tp1, color: '#34d399', label: 'TP1', subTag: `${pctFmt(idea.tp1Pct)} · ${idea.tp1R.toFixed(1)}R (${idea.tp1Src})`, isEntry: false },
           { y: ySL, price: idea.stopLoss, color: '#ef4444', label: 'SL', subTag: `${pctFmt(idea.stopLossPct)} Risk`, isEntry: false },
-          { y: yEntry, price: idea.entry, color: '#3b82f6', label: idea.action === 'SELL' ? 'SELL ENTRY' : 'BUY ENTRY', subTag: `${TV.data.formatPrice(idea.entry, asset.decimals)}`, isEntry: true }
+          { y: yEntry, price: idea.entry, color: '#3b82f6', label: idea.action === 'SELL' ? 'SHORT ENTRY' : 'LONG ENTRY', subTag: `${TV.data.formatPrice(idea.entry, asset.decimals)}`, isEntry: true }
         ];
-    if (isSuppressed) {
-      ctx.save();
-      ctx.fillStyle = 'rgba(7, 12, 22, 0.90)';
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 1.2;
-      const bw = Math.min(boxW - 16, 210);
-      const bx = entryX + (boxW - bw) / 2;
-      const by = padT + priceH / 2 - 28;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(bx, by, bw, 56, 8);
-      else ctx.rect(bx, by, bw, 56);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 11px Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('SIGNAL SUPPRESSED', bx + bw / 2, by + 22);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '10px Inter, sans-serif';
-      ctx.fillText(`R:R 1:${(idea.rr || 0).toFixed(2)} < 1:3.0 min`, bx + bw / 2, by + 40);
-      ctx.restore();
-    }
     // Compute pill positions sorted top-to-bottom so adjacent pills never touch/overlap
     const sorted = setups.slice().sort((a, b) => a.y - b.y);
     sorted.forEach((s, i) => {
       s.pillY = Math.max(padT + 14, Math.min(padT + priceH - 12, s.y));
-      if (i > 0 && s.pillY - sorted[i - 1].pillY < 22) {
-        s.pillY = Math.min(padT + priceH - 12, sorted[i - 1].pillY + 22);
+      if (i > 0 && s.pillY - sorted[i - 1].pillY < 24) {
+        s.pillY = Math.min(padT + priceH - 12, sorted[i - 1].pillY + 24);
       }
     });
     for (let i = sorted.length - 2; i >= 0; i--) {
-      if (sorted[i + 1].pillY - sorted[i].pillY < 22) {
-        sorted[i].pillY = Math.max(padT + 14, sorted[i + 1].pillY - 22);
+      if (sorted[i + 1].pillY - sorted[i].pillY < 24) {
+        sorted[i].pillY = Math.max(padT + 14, sorted[i + 1].pillY - 24);
       }
+    }
+    if (isSuppressed) {
+      // Place WAIT box cleanly in the largest open vertical gap between RES and SUP pills (zero overlap!)
+      const bw = Math.min(boxW - 14, 212);
+      const bh = 50;
+      const bx = entryX + (boxW - bw) / 2;
+      const topPill = sorted[0] ? sorted[0].pillY + 18 : padT + 12;
+      const botPill = sorted[sorted.length - 1] ? sorted[sorted.length - 1].pillY - 18 : padT + priceH - 12;
+      let by = (topPill + botPill) / 2 - bh / 2;
+      if (botPill - topPill < bh + 8) {
+        // Not enough room between RES and SUP -> place cleanly below SUP or above RES
+        by = (sorted[sorted.length - 1].pillY + 18 + bh < padT + priceH - 4)
+          ? sorted[sorted.length - 1].pillY + 18
+          : Math.max(padT + 6, sorted[0].pillY - 18 - bh);
+      }
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 12, 22, 0.94)';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 8);
+      else ctx.rect(bx, by, bw, bh);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 11px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('WAIT · MONITOR LEVELS', bx + bw / 2, by + 20);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(`R:R 1:${(idea.rr || 0).toFixed(2)} < 1:2.0 min`, bx + bw / 2, by + 37);
+      ctx.restore();
     }
     setups.forEach((s) => {
       ctx.save();

@@ -399,6 +399,9 @@ button, input, select, textarea {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .panel-header {
@@ -708,6 +711,13 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
 /* Chart Wrapper */
 .chart-stage {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   background: var(--bg-chart);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
@@ -718,7 +728,18 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
 .chart-stage canvas {
   display: block;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 auto;
   cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
+}
+
+.chart-stage > svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Universal Floating Chart Zoom Controls */
@@ -748,6 +769,33 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
 .chart-zoom-bar:focus-within {
   opacity: 1;
   border-color: var(--accent);
+}
+.chart-jump-live {
+  position: absolute;
+  right: 108px;
+  bottom: 32px;
+  z-index: 6;
+  padding: 5px 11px;
+  border-radius: 99px;
+  border: 1px solid var(--accent);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.chart-jump-live:hover {
+  transform: translateY(-1px);
+  background: var(--accent);
+  color: #ffffff;
+}
+[data-theme="light"] .chart-jump-live {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
 }
 .cz-btn {
   width: 26px;
@@ -2690,6 +2738,30 @@ table.data-table tbody tr.selected { background: var(--accent-soft); }
   color: var(--text-muted);
   text-align: center;
   padding: 0 10px 8px;
+}
+
+/* AI Analyze fresh-run loading spinner */
+.np-aia-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  font-size: 13px;
+}
+.np-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(59, 130, 246, 0.25);
+  border-top-color: #3b82f6;
+  animation: npSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes npSpin {
+  to { transform: rotate(360deg); }
 }
 @media (max-width: 1120px) {
   .sb-wr-grid { grid-template-columns: 1fr; }

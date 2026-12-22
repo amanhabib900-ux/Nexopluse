@@ -1,4 +1,7 @@
-/* NexoPulse – Real-Time Crypto Market Feed (Binance REST+WS, Coinbase & CoinGecko fallbacks) */
+/* NexoPulse – Real-Time Multi-Asset OHLCV Feed
+ * Crypto: Binance Data Vision WS/REST (fallback: Binance main, Coinbase, CoinGecko)
+ * Metals (XAU/USD, XAG/USD): Bybit V5 Public Linear WS/REST (genuine XAUUSDT & XAGUSDT OHLCV + 24h tickers)
+ */
 (function (TV) {
   const CRYPTO_MAP = {
     'BTC/USDT':  { binance: 'BTCUSDT',  coinbase: 'BTC-USD',  coingecko: 'bitcoin' },
@@ -10,10 +13,28 @@
     'ADA/USDT':  { binance: 'ADAUSDT',  coinbase: 'ADA-USD',  coingecko: 'cardano' },
     'AVAX/USDT': { binance: 'AVAXUSDT', coinbase: 'AVAX-USD', coingecko: 'avalanche-2' }
   };
-  // Live spot gold proxy via Binance PAXGUSDT (1 PAXG = 1 troy oz physical gold)
-  const GOLD_PROXY = { symbol: 'XAU/USD', binance: 'PAXGUSDT', label: 'Binance PAXG' };
+
+  // Genuine Gold & Silver OHLCV via Bybit V5 Public Linear (NO crypto-token PAXG proxy, NO fake PRNG bars)
+  const METALS_MAP = {
+    'XAU/USD': { bybit: 'XAUUSDT', goldApi: 'XAU', label: 'Bybit XAUUSDT' },
+    'XAG/USD': { bybit: 'XAGUSDT', goldApi: 'XAG', label: 'Bybit XAGUSDT' }
+  };
+
+  const BINANCE_REST_BASES = [
+    'https://data-api.binance.vision',
+    'https://api.binance.com'
+  ];
+  const BINANCE_WS_BASES = [
+    'wss://data-stream.binance.vision:9443/stream',
+    'wss://stream.binance.com:9443/stream'
+  ];
+  const BYBIT_REST_BASE = 'https://api.bybit.com';
+  const BYBIT_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 
   const BINANCE_INTERVAL = { '1m': '1m', '5m': '5m', '10m': '5m', '15m': '15m', '1H': '1h', '4H': '4h', '1D': '1d', '1W': '1w', '1M': '1M' };
+  const BINANCE_REV_TF = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W', '1M': '1M' };
+  const BYBIT_INTERVAL = { '1m': '1', '5m': '5', '10m': '5', '15m': '15', '1H': '60', '4H': '240', '1D': 'D', '1W': 'W', '1M': 'M' };
+  const BYBIT_REV_TF = { '1': '1m', '5': '5m', '15': '15m', '60': '1H', '240': '4H', 'D': '1D', 'W': '1W', 'M': '1M' };
   const COINBASE_GRAN = { '1m': 60, '5m': 300, '10m': 300, '15m': 900, '1H': 3600, '4H': 21600, '1D': 86400, '1W': 86400, '1M': 86400 };
   const TF_MS = { '1m': 60000, '5m': 300000, '10m': 600000, '15m': 900000, '1H': 3600000, '4H': 14400000, '1D': 86400000, '1W': 604800000, '1M': 2592000000 };
 
@@ -22,72 +43,116 @@
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
   }
 
-  function aggregateMonthly(raw) {
+  function bucketTime(ts, tf) {
+    if (tf === '1M') return monthStartUtc(ts);
+    const step = TF_MS[tf] || 3600000;
+    return Math.floor(ts / step) * step;
+  }
+
+  function normalizeBar(raw, tf) {
+    const time = Number(raw.time);
+    const open = Number(raw.open);
+    const high = Number(raw.high);
+    const low = Number(raw.low);
+    const close = Number(raw.close);
+    const volume = Math.max(0, Math.round(Number(raw.volume) || 0));
+    if (!isFinite(time) || time <= 0) return null;
+    if (!isFinite(open) || !isFinite(high) || !isFinite(low) || !isFinite(close)) return null;
+    if (open <= 0 || high <= 0 || low <= 0 || close <= 0) return null;
+    return {
+      time: tf ? bucketTime(time, tf) : time,
+      open,
+      high: Math.max(high, open, close),
+      low: Math.min(low, open, close),
+      close,
+      volume
+    };
+  }
+
+  function aggregateCandles(raw, tf) {
     const map = new Map();
     raw.forEach((c) => {
-      const bucket = monthStartUtc(c.time);
-      const existing = map.get(bucket);
+      const nb = normalizeBar(c, tf);
+      if (!nb) return;
+      const existing = map.get(nb.time);
       if (!existing) {
-        map.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+        map.set(nb.time, { ...nb });
       } else {
-        if (c.high > existing.high) existing.high = c.high;
-        if (c.low < existing.low) existing.low = c.low;
-        existing.close = c.close;
-        existing.volume += c.volume;
+        if (nb.high > existing.high) existing.high = nb.high;
+        if (nb.low < existing.low) existing.low = nb.low;
+        existing.close = nb.close;
+        existing.volume += nb.volume;
       }
     });
     return Array.from(map.values()).sort((a, b) => a.time - b.time);
   }
 
-  // Aggregate consecutive candles into higher timeframe buckets (used for exact 10m OHLCV from 5m)
-  function aggregateCandles(raw, bucketMs) {
+  function dedupeBars(raw, tf) {
     const map = new Map();
     raw.forEach((c) => {
-      const bucket = Math.floor(c.time / bucketMs) * bucketMs;
-      const existing = map.get(bucket);
-      if (!existing) {
-        map.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
-      } else {
-        if (c.high > existing.high) existing.high = c.high;
-        if (c.low < existing.low) existing.low = c.low;
-        existing.close = c.close;
-        existing.volume += c.volume;
-      }
+      const nb = normalizeBar(c, tf);
+      if (!nb) return;
+      map.set(nb.time, nb);
     });
     return Array.from(map.values()).sort((a, b) => a.time - b.time);
   }
 
   const status = {
     connected: false,
-    source: 'connecting', // 'binance-ws' | 'binance-rest' | 'coinbase' | 'coingecko' | 'fallback' | 'connecting'
+    source: 'connecting', // 'live-ws' | 'binance-ws' | 'binance-rest' | 'bybit-ws' | 'coinbase' | 'coingecko' | 'fallback' | 'connecting'
     lastUpdate: null,
     error: null,
-    wsOpen: false,
+    wsOpen: false,          // Crypto WS
+    metalsWsOpen: false,    // Bybit Metals WS
     stale: false,
     activeKlineStream: null,
-    reconnectCount: 0
+    reconnectCount: 0,
+    klineBarUpdates: 0,
+    lastKlineAt: null,
+    lastKlineSymbol: null
   };
 
-  let ws = null;
+  let binWs = null;
+  let binWsIdx = 0;
+  let binReconnectTimer = null;
+  let binReconnectAttempt = 0;
+
+  let bybitWs = null;
+  let bybitPingTimer = null;
+  let bybitReconnectTimer = null;
+  let bybitReconnectAttempt = 0;
+
   let restPollTimer = null;
-  let reconnectTimer = null;
-  let reconnectAttempt = 0;
-  let activeKlineKey = null; // e.g. 'btcusdt@kline_1h'
-  let activeKlineTarget = null; // { symbol, timeframe }
   let wsMsgSeq = 1;
   let dirty = false;
   let listeners = [];
-  const CACHE_KEY = 'np_kline_cache_v1';
-  const CACHE_MAX_SERIES = 24;
-  let candleFetchInFlight = {};
-  const realCandlesLoaded = {}; // key: sym__tf -> timestamp when fetched from live API
-  const cacheMeta = {}; // key -> savedAt ms
-  let initialReadyPromise = null;
-  let initialSymbol = null;
-  let initialTf = null;
 
-  // Hydrate previously fetched real OHLCV candles synchronously so frame-1 renders immediately
+  // Multi-chart subscription registry so Dashboard (BTC + Gold + Silver) all receive simultaneous live WS klines!
+  const desiredBinKlines = new Map();   // streamName -> { symbol, timeframe, binSym, isTenMin }
+  const subscribedBinKlines = new Set();
+  const desiredBybitKlines = new Map(); // topic -> { symbol, timeframe, bybitSym, isTenMin }
+  const subscribedBybitKlines = new Set();
+  let primaryTarget = { symbol: 'BTC/USDT', timeframe: '1H' };
+  const refCounts = new Map();          // `${symbol}__${timeframe}` -> count
+
+  // Bump cache key to v2 & remove legacy v1 cache (which held PAXG gold proxy & stretched metal arrays)
+  const CACHE_KEY = 'np_kline_cache_v2';
+  const LEGACY_CACHE_KEYS = ['np_kline_cache_v1'];
+  const CACHE_MAX_SERIES = 32;
+  let candleFetchInFlight = {};
+  const realCandlesLoaded = {}; // key: sym__tf -> timestamp fetched from verified exchange API/WS
+  const candleSource = {};      // key: sym__tf -> label
+  const cacheMeta = {};
+  let initialReadyPromise = null;
+
+  function purgeLegacyCache() {
+    LEGACY_CACHE_KEYS.forEach((k) => {
+      try { localStorage.removeItem(k); } catch (_) {}
+    });
+  }
+
   function hydrateCache() {
+    purgeLegacyCache();
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (!raw) return;
@@ -95,21 +160,26 @@
       if (!store || typeof store !== 'object') return;
       Object.keys(store).forEach((key) => {
         const entry = store[key];
-        if (entry && Array.isArray(entry.rows) && entry.rows.length > 10) {
-          const candles = entry.rows.map((r) => ({
-            time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5]
-          }));
-          TV.data.market.candles[key] = candles;
-          realCandlesLoaded[key] = entry.ts || 1;
-          cacheMeta[key] = entry.ts || 1;
-          const [sym] = key.split('__');
-          const asset = TV.data.getAsset(sym);
-          const last = candles[candles.length - 1];
-          if (asset && last && !asset.isLive) {
-            asset.price = Number(last.close.toFixed(asset.decimals));
-            asset.isLive = true;
-            asset.dataSource = entry.src || 'Cached Live';
-          }
+        if (!entry || !Array.isArray(entry.rows) || entry.rows.length < 5) return;
+        const [sym, tf] = key.split('__');
+        if (!isLiveSymbol(sym)) return;
+        const candles = dedupeBars(
+          entry.rows.map((r) => ({ time: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] })),
+          tf
+        );
+        if (candles.length < 5) return;
+        TV.data.market.candles[key] = candles;
+        realCandlesLoaded[key] = entry.ts || 1;
+        candleSource[key] = entry.src || 'Cached Live';
+        cacheMeta[key] = entry.ts || 1;
+        const asset = TV.data.getAsset(sym);
+        const last = candles[candles.length - 1];
+        if (asset && last && !asset.isLive) {
+          asset.price = Number(last.close.toFixed(asset.decimals));
+          asset.prevClose = asset.prevClose || Number(candles[Math.max(0, candles.length - 2)].close.toFixed(asset.decimals));
+          asset.change = asset.price - asset.prevClose;
+          asset.changePct = asset.prevClose ? (asset.change / asset.prevClose) * 100 : 0;
+          asset.dataSource = entry.src || 'Cached Live';
         }
       });
     } catch (_) {}
@@ -117,25 +187,25 @@
 
   let cacheSaveTimer = null;
   function persistCandleSeries(key, candles, src) {
+    if (!Array.isArray(candles) || !candles.length) return;
     realCandlesLoaded[key] = Date.now();
+    candleSource[key] = src || candleSource[key] || 'Live';
     cacheMeta[key] = Date.now();
     if (cacheSaveTimer) clearTimeout(cacheSaveTimer);
     cacheSaveTimer = setTimeout(() => {
       try {
         const existing = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}');
-        // Update current key with compact tuple encoding
         existing[key] = {
           ts: cacheMeta[key],
-          src: src || 'Binance',
+          src: candleSource[key],
           rows: candles.slice(-180).map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume])
         };
-        // Evict oldest series if cache grows beyond limit
         const keys = Object.keys(existing).sort((a, b) => (existing[b].ts || 0) - (existing[a].ts || 0));
         const trimmed = {};
         keys.slice(0, CACHE_MAX_SERIES).forEach((k) => { trimmed[k] = existing[k]; });
         localStorage.setItem(CACHE_KEY, JSON.stringify(trimmed));
       } catch (_) {}
-    }, 300);
+    }, 350);
   }
 
   hydrateCache();
@@ -144,8 +214,12 @@
     return Object.prototype.hasOwnProperty.call(CRYPTO_MAP, symbol);
   }
 
+  function isMetalSymbol(symbol) {
+    return Object.prototype.hasOwnProperty.call(METALS_MAP, symbol);
+  }
+
   function isLiveSymbol(symbol) {
-    return isCryptoSymbol(symbol) || symbol === GOLD_PROXY.symbol;
+    return isCryptoSymbol(symbol) || isMetalSymbol(symbol);
   }
 
   function onUpdate(fn) {
@@ -158,7 +232,30 @@
     });
   }
 
-  function applyLivePrice(symbol, price, open24h, high24h, low24h, vol24h, sourceLabel) {
+  function refreshConnectionStatus() {
+    if (status.wsOpen && status.metalsWsOpen) status.source = 'binance-ws';
+    else if (status.wsOpen) status.source = 'binance-ws';
+    else if (status.metalsWsOpen) status.source = 'bybit-ws';
+    else if (status.connected) status.source = status.source === 'coinbase' || status.source === 'coingecko' ? status.source : 'binance-rest';
+    emit('status', { ...status });
+  }
+
+  // Simple GET fetch — NO `cache: 'no-store'` header so browsers don't trigger blocked CORS preflight OPTIONS!
+  async function fetchJson(url, timeoutMs) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 6500) : null;
+    try {
+      const res = await fetch(url, { signal: ctrl ? ctrl.signal : undefined });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    } finally {
+      if (t) clearTimeout(t);
+    }
+  }
+
+  // Apply ticker/24h snapshot WITHOUT fabricating/stretching OHLC series.
+  // Only updates an existing live candle's close/high/low if that timeframe isn't currently receiving direct WS klines.
+  function applyLivePrice(symbol, price, open24h, high24h, low24h, vol24h, sourceLabel, isFromTicker) {
     const asset = TV.data.getAsset(symbol);
     if (!asset || !isFinite(price) || price <= 0) return;
 
@@ -167,44 +264,43 @@
     asset.price = Number(price.toFixed(dec));
     if (isFinite(open24h) && open24h > 0) {
       asset.prevClose = Number(open24h.toFixed(dec));
+    } else if (!isFinite(asset.prevClose) || asset.prevClose <= 0) {
+      asset.prevClose = asset.price;
     }
     asset.change = asset.price - asset.prevClose;
     asset.changePct = asset.prevClose ? (asset.change / asset.prevClose) * 100 : 0;
-    asset.lastDir = asset.price > oldPrice ? 1 : asset.price < oldPrice ? -1 : asset.lastDir;
+    asset.lastDir = isFinite(oldPrice) && oldPrice > 0
+      ? (asset.price > oldPrice ? 1 : asset.price < oldPrice ? -1 : asset.lastDir)
+      : 0;
     if (isFinite(high24h) && high24h > 0) asset.high24 = Number(high24h.toFixed(dec));
-    else if (asset.price > asset.high24) asset.high24 = asset.price;
+    else if (!isFinite(asset.high24) || asset.price > asset.high24) asset.high24 = asset.price;
     if (isFinite(low24h) && low24h > 0) asset.low24 = Number(low24h.toFixed(dec));
-    else if (asset.price < asset.low24) asset.low24 = asset.price;
+    else if (!isFinite(asset.low24) || asset.low24 <= 0 || asset.price < asset.low24) asset.low24 = asset.price;
     if (isFinite(vol24h) && vol24h > 0) asset.vol = Math.round(vol24h);
     asset.isLive = true;
-    asset.dataSource = sourceLabel || status.source;
+    asset.dataSource = sourceLabel || asset.dataSource || status.source;
 
-    // Update latest candle across all loaded timeframes for this symbol
+    // Update live bar close/high/low on already-loaded REAL OHLCV series only (never fabricate empty bars from tickers)
     const now = Date.now();
     Object.keys(TV.data.market.candles).forEach((k) => {
-      if (!k.startsWith(symbol + '__')) return;
+      if (!k.startsWith(symbol + '__') || !realCandlesLoaded[k]) return;
       const tf = k.split('__')[1];
-      const step = TF_MS[tf] || 3600000;
+      // If direct WS kline stream is actively feeding this exact series, let kline frames own O/H/L/C/V
+      if (isFromTicker && hasActiveKlineStream(symbol, tf)) return;
       const list = TV.data.market.candles[k];
-      if (!list || !list.length) return;
+      if (!Array.isArray(list) || !list.length) return;
       const last = list[list.length - 1];
-      const shouldRoll = tf === '1M'
-        ? monthStartUtc(now) > monthStartUtc(last.time)
-        : now >= last.time + step;
-      if (shouldRoll) {
-        // Roll over to a brand new candle
-        const nextTime = tf === '1M'
-          ? monthStartUtc(now)
-          : last.time + Math.floor((now - last.time) / step) * step;
+      const nextBucket = bucketTime(now, tf);
+      if (nextBucket > last.time) {
         list.push({
-          time: nextTime,
+          time: nextBucket,
           open: last.close,
           high: Math.max(last.close, asset.price),
           low: Math.min(last.close, asset.price),
           close: asset.price,
           volume: 0
         });
-        if (list.length > 220) list.shift();
+        if (list.length > 260) list.shift();
       } else {
         last.close = asset.price;
         if (asset.price > last.high) last.high = asset.price;
@@ -213,50 +309,126 @@
     });
 
     status.connected = true;
-    status.lastUpdate = Date.now();
+    status.stale = false;
+    status.lastUpdate = now;
     status.error = null;
     dirty = true;
   }
 
-  async function fetchJson(url, timeoutMs) {
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 7000) : null;
-    try {
-      const res = await fetch(url, { signal: ctrl ? ctrl.signal : undefined, cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return await res.json();
-    } finally {
-      if (t) clearTimeout(t);
+  function hasActiveKlineStream(symbol, tf) {
+    if (isCryptoSymbol(symbol) && status.wsOpen) {
+      const s = binanceStreamName(symbol, tf);
+      return Boolean(s && subscribedBinKlines.has(s));
+    }
+    if (isMetalSymbol(symbol) && status.metalsWsOpen) {
+      const t = bybitKlineTopic(symbol, tf);
+      return Boolean(t && subscribedBybitKlines.has(t));
+    }
+    return false;
+  }
+
+  // Upsert a genuine OHLC kline bar directly from exchange WS (creates series if missing — never drops bars!)
+  function applyLiveKlineBar(symbol, timeframe, barRaw, isClosed, sourceLabel, isTenMinChunk) {
+    if (!symbol || !timeframe || !barRaw) return;
+    const targetTf = timeframe;
+    const nb = normalizeBar(barRaw, isTenMinChunk ? '10m' : targetTf);
+    if (!nb) return;
+
+    const key = symbol + '__' + targetTf;
+    let list = TV.data.market.candles[key];
+    const wasEmpty = !Array.isArray(list) || list.length === 0;
+    if (wasEmpty) {
+      list = [nb];
+      TV.data.market.candles[key] = list;
+    } else {
+      const last = list[list.length - 1];
+      if (nb.time === last.time) {
+        if (isTenMinChunk) {
+          // 10m bucket combines two 5m kline streams; preserve open of the first 5m bar, merge H/L/C/V
+          last.high = Math.max(last.high, nb.high);
+          last.low = Math.min(last.low, nb.low);
+          last.close = nb.close;
+          last.volume = Math.max(last.volume, nb.volume);
+        } else {
+          list[list.length - 1] = nb;
+        }
+      } else if (nb.time > last.time) {
+        list.push(nb);
+        if (list.length > 260) list.shift();
+      } else {
+        // Out-of-order older bar: merge/ignore safely if already inside history
+        const idx = list.findIndex((b) => b.time === nb.time);
+        if (idx >= 0 && !isTenMinChunk) list[idx] = nb;
+        return;
+      }
+    }
+
+    realCandlesLoaded[key] = realCandlesLoaded[key] || Date.now();
+    candleSource[key] = sourceLabel;
+    if (isClosed) persistCandleSeries(key, list, sourceLabel);
+
+    // Sync asset live price readout from the live kline close (without re-touching candle array)
+    const asset = TV.data.getAsset(symbol);
+    if (asset) {
+      const old = asset.price;
+      asset.price = Number(nb.close.toFixed(asset.decimals));
+      if (!isFinite(asset.prevClose) || asset.prevClose <= 0) asset.prevClose = nb.open;
+      asset.change = asset.price - asset.prevClose;
+      asset.changePct = asset.prevClose ? (asset.change / asset.prevClose) * 100 : 0;
+      asset.lastDir = isFinite(old) && old > 0 ? (asset.price > old ? 1 : asset.price < old ? -1 : asset.lastDir) : 0;
+      if (!isFinite(asset.high24) || asset.price > asset.high24) asset.high24 = asset.price;
+      if (!isFinite(asset.low24) || asset.low24 <= 0 || asset.price < asset.low24) asset.low24 = asset.price;
+      asset.isLive = true;
+      asset.dataSource = sourceLabel;
+    }
+
+    status.connected = true;
+    status.stale = false;
+    status.lastUpdate = Date.now();
+    status.lastKlineAt = status.lastUpdate;
+    status.lastKlineSymbol = `${symbol} (${targetTf})`;
+    status.klineBarUpdates++;
+    dirty = true;
+
+    if (wasEmpty) {
+      emit('candles', { symbol, timeframe: targetTf, source: sourceLabel });
     }
   }
 
-  // 1) Binance 24hr tickers snapshot
+  // ---- REST Tickers ----
   async function fetchBinanceTickers() {
-    const binSyms = [...Object.values(CRYPTO_MAP).map((m) => m.binance), GOLD_PROXY.binance];
-    const url = 'https://api.binance.com/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(binSyms));
-    const rows = await fetchJson(url, 6500);
+    const binSyms = Object.values(CRYPTO_MAP).map((m) => m.binance);
+    const qs = encodeURIComponent(JSON.stringify(binSyms));
     const rev = {};
     Object.keys(CRYPTO_MAP).forEach((s) => { rev[CRYPTO_MAP[s].binance] = s; });
-    rows.forEach((r) => {
-      if (r.symbol === GOLD_PROXY.binance) {
-        applyLivePrice(GOLD_PROXY.symbol, Number(r.lastPrice), Number(r.openPrice), Number(r.highPrice), Number(r.lowPrice), Number(r.quoteVolume), GOLD_PROXY.label);
-        return;
-      }
-      const sym = rev[r.symbol];
-      if (!sym) return;
-      const last = Number(r.lastPrice);
-      const open = Number(r.openPrice);
-      const high = Number(r.highPrice);
-      const low = Number(r.lowPrice);
-      const qVol = Number(r.quoteVolume); // USD-equivalent 24h volume
-      applyLivePrice(sym, last, open, high, low, qVol, 'Binance');
-    });
-    status.source = status.wsOpen ? 'binance-ws' : 'binance-rest';
-    emit('status', { ...status });
-    return true;
+
+    for (const base of BINANCE_REST_BASES) {
+      try {
+        const rows = await fetchJson(`${base}/api/v3/ticker/24hr?symbols=${qs}`, 6000);
+        if (!Array.isArray(rows) || !rows.length) continue;
+        const srcTag = base.includes('vision') ? 'Binance Vision' : 'Binance';
+        rows.forEach((r) => {
+          const sym = rev[r.symbol];
+          if (!sym) return;
+          applyLivePrice(
+            sym,
+            Number(r.lastPrice),
+            Number(r.openPrice),
+            Number(r.highPrice),
+            Number(r.lowPrice),
+            Number(r.quoteVolume),
+            status.wsOpen ? 'Binance WS' : srcTag,
+            true
+          );
+        });
+        status.source = status.wsOpen ? 'binance-ws' : 'binance-rest';
+        emit('status', { ...status });
+        return true;
+      } catch (_) {}
+    }
+    throw new Error('Binance REST unreachable');
   }
 
-  // 2) Coinbase fallback tickers (for pairs supported by Coinbase)
   async function fetchCoinbaseTickers() {
     let okCount = 0;
     const entries = Object.entries(CRYPTO_MAP).filter(([, m]) => Boolean(m.coinbase));
@@ -264,68 +436,148 @@
       try {
         const d = await fetchJson(`https://api.exchange.coinbase.com/products/${m.coinbase}/stats`, 6000);
         const last = Number(d.last);
-        const open = Number(d.open);
-        const high = Number(d.high);
-        const low = Number(d.low);
-        const volUsd = Number(d.volume) * last;
         if (last > 0) {
-          applyLivePrice(sym, last, open, high, low, volUsd, 'Coinbase');
+          applyLivePrice(sym, last, Number(d.open), Number(d.high), Number(d.low), Number(d.volume) * last, 'Coinbase', true);
           okCount++;
         }
       } catch (_) {}
     }));
     if (okCount === 0) throw new Error('Coinbase unreachable');
-    status.source = 'coinbase';
+    if (!status.wsOpen) status.source = 'coinbase';
     emit('status', { ...status });
     return true;
   }
 
-  // 3) CoinGecko fallback tickers
   async function fetchCoinGeckoTickers() {
     const ids = Object.values(CRYPTO_MAP).map((m) => m.coingecko).join(',');
     const url = `https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
     const data = await fetchJson(url, 6500);
     let ok = 0;
     Object.keys(CRYPTO_MAP).forEach((sym) => {
-      const id = CRYPTO_MAP[sym].coingecko;
-      const item = data[id];
+      const item = data[CRYPTO_MAP[sym].coingecko];
       if (!item || !item.usd) return;
       const price = Number(item.usd);
       const chgPct = Number(item.usd_24h_change || 0);
-      const open = price / (1 + chgPct / 100);
-      applyLivePrice(sym, price, open, NaN, NaN, Number(item.usd_24h_vol || 0), 'CoinGecko');
+      applyLivePrice(sym, price, price / (1 + chgPct / 100), NaN, NaN, Number(item.usd_24h_vol || 0), 'CoinGecko', true);
       ok++;
     });
     if (ok === 0) throw new Error('CoinGecko empty');
-    status.source = 'coingecko';
+    if (!status.wsOpen) status.source = 'coingecko';
     emit('status', { ...status });
     return true;
   }
 
+  async function fetchBybitMetalsTickers() {
+    const entries = Object.entries(METALS_MAP);
+    let ok = 0;
+    await Promise.all(entries.map(async ([sym, m]) => {
+      try {
+        const res = await fetchJson(`${BYBIT_REST_BASE}/v5/market/tickers?category=linear&symbol=${m.bybit}`, 6000);
+        const item = res && res.retCode === 0 && res.result && Array.isArray(res.result.list) && res.result.list[0];
+        if (!item) return;
+        const last = Number(item.lastPrice);
+        if (!isFinite(last) || last <= 0) return;
+        applyLivePrice(
+          sym,
+          last,
+          Number(item.prevPrice24h),
+          Number(item.highPrice24h),
+          Number(item.lowPrice24h),
+          Number(item.turnover24h),
+          status.metalsWsOpen ? m.label + ' WS' : m.label,
+          true
+        );
+        ok++;
+      } catch (_) {}
+    }));
+    if (ok > 0) return true;
+    // Backup spot quote ONLY if Bybit REST fails (never touches/stretches candles!)
+    await Promise.all(entries.map(async ([sym, m]) => {
+      try {
+        const d = await fetchJson(`https://api.gold-api.com/price/${m.goldApi}?t=${Date.now()}`, 5000);
+        const price = Number(d && d.price);
+        if (d && String(d.symbol || '').toUpperCase() === m.goldApi && isFinite(price) && price > 0) {
+          applyLivePrice(sym, price, NaN, NaN, NaN, NaN, `Gold-API ${m.goldApi}`, true);
+          ok++;
+        }
+      } catch (_) {}
+    }));
+    return ok > 0;
+  }
+
   async function refreshTickers() {
+    const metalsP = fetchBybitMetalsTickers();
     try {
       await fetchBinanceTickers();
+      await metalsP;
       return;
     } catch (_) {}
     try {
       await fetchCoinbaseTickers();
+      await metalsP;
       return;
     } catch (_) {}
     try {
       await fetchCoinGeckoTickers();
+      await metalsP;
       return;
-    } catch (err) {
-      status.connected = false;
-      status.source = 'fallback';
-      status.error = 'Unable to reach live crypto APIs';
-      emit('status', { ...status });
+    } catch (_) {
+      const mOk = await metalsP;
+      if (!mOk) {
+        status.connected = false;
+        status.source = 'fallback';
+        status.error = 'Unable to reach live market APIs';
+        emit('status', { ...status });
+      }
     }
   }
 
-  // Real OHLCV historical candles loader (supports stale-while-revalidate & instant cache)
+  // ---- REST Genuine Historical OHLCV Loader ----
+  async function loadBybitMetalCandles(symbol, timeframe, key, force) {
+    const m = METALS_MAP[symbol];
+    if (!m) return false;
+    const iv = BYBIT_INTERVAL[timeframe] || '60';
+    const limit = timeframe === '10m' ? 360 : 180;
+    const bust = force ? `&_ts=${Date.now()}` : '';
+    const url = `${BYBIT_REST_BASE}/v5/market/kline?category=linear&symbol=${m.bybit}&interval=${iv}&limit=${limit}${bust}`;
+    try {
+      const res = await fetchJson(url, 7000);
+      const rows = res && res.retCode === 0 && res.result && Array.isArray(res.result.list) ? res.result.list : null;
+      if (!rows || rows.length < 5) return false;
+      // Bybit returns newest-first: [startTime, open, high, low, close, volume, turnover]
+      let candles = rows
+        .slice()
+        .reverse()
+        .map((k) => ({
+          time: Number(k[0]),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Math.round(Number(k[6]) || Number(k[5]) || 0)
+        }));
+      candles = timeframe === '10m'
+        ? aggregateCandles(candles, '10m').slice(-180)
+        : dedupeBars(candles, timeframe).slice(-180);
+      if (!candles.length) return false;
+      TV.data.market.candles[key] = candles;
+      persistCandleSeries(key, candles, status.metalsWsOpen ? m.label + ' WS' : m.label);
+      const last = candles[candles.length - 1];
+      const asset = TV.data.getAsset(symbol);
+      if (asset && last && !status.metalsWsOpen) {
+        asset.price = Number(last.close.toFixed(asset.decimals));
+        asset.isLive = true;
+        asset.dataSource = m.label;
+      }
+      emit('candles', { symbol, timeframe, source: m.label });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function loadCandles(symbol, tf, force) {
-    const isGoldProxy = symbol === GOLD_PROXY.symbol;
-    if (!isCryptoSymbol(symbol) && !isGoldProxy) return false;
+    if (!isLiveSymbol(symbol)) return false;
     const timeframe = tf || '1H';
     const key = symbol + '__' + timeframe;
     const loadedAt = realCandlesLoaded[key] || 0;
@@ -333,48 +585,54 @@
     if (loadedAt && !force && (Date.now() - loadedAt < freshTtl)) return true;
     if (candleFetchInFlight[key]) return candleFetchInFlight[key];
 
-    const map = isGoldProxy ? { binance: GOLD_PROXY.binance, coinbase: null } : CRYPTO_MAP[symbol];
-    const srcTag = isGoldProxy ? GOLD_PROXY.label : 'Binance';
     const p = (async () => {
-      // Try Binance Klines first (richest OHLCV + exact timeframe match; 10m aggregates 2x5m candles)
-      try {
-        const interval = BINANCE_INTERVAL[timeframe] || '1h';
-        const limit = timeframe === '10m' ? 360 : 180;
-        const url = `https://api.binance.com/api/v3/klines?symbol=${map.binance}&interval=${interval}&limit=${limit}`;
-        const rows = await fetchJson(url, 7000);
-        if (Array.isArray(rows) && rows.length > 10) {
-          let candles = rows.map((k) => ({
-            time: Number(k[0]),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Math.round(Number(k[7]) || Number(k[5]) || 0)
-          }));
-          if (timeframe === '10m') {
-            candles = aggregateCandles(candles, TF_MS['10m']).slice(-180);
-          }
-          TV.data.market.candles[key] = candles;
-          persistCandleSeries(key, candles, srcTag);
-          const last = candles[candles.length - 1];
-          const asset = TV.data.getAsset(symbol);
-          if (asset && last && !status.wsOpen) {
-            asset.price = Number(last.close.toFixed(asset.decimals));
-            asset.isLive = true;
-            asset.dataSource = srcTag;
-          }
-          emit('candles', { symbol, timeframe, source: srcTag });
-          return true;
-        }
-      } catch (_) {}
+      if (isMetalSymbol(symbol)) {
+        return await loadBybitMetalCandles(symbol, timeframe, key, force);
+      }
 
-      // Fallback: Coinbase Exchange candles
+      const map = CRYPTO_MAP[symbol];
+      const interval = BINANCE_INTERVAL[timeframe] || '1h';
+      const limit = timeframe === '10m' ? 360 : 180;
+      const bust = force ? `&_ts=${Date.now()}` : '';
+
+      // 1) Binance Data Vision (CORS-open, fast) then Binance main
+      for (const base of BINANCE_REST_BASES) {
+        try {
+          const rows = await fetchJson(`${base}/api/v3/klines?symbol=${map.binance}&interval=${interval}&limit=${limit}${bust}`, 6500);
+          if (Array.isArray(rows) && rows.length > 5) {
+            let candles = rows.map((k) => ({
+              time: Number(k[0]),
+              open: Number(k[1]),
+              high: Number(k[2]),
+              low: Number(k[3]),
+              close: Number(k[4]),
+              volume: Math.round(Number(k[7]) || Number(k[5]) || 0)
+            }));
+            candles = timeframe === '10m'
+              ? aggregateCandles(candles, '10m').slice(-180)
+              : dedupeBars(candles, timeframe).slice(-180);
+            const srcTag = base.includes('vision') ? 'Binance Vision' : 'Binance';
+            TV.data.market.candles[key] = candles;
+            persistCandleSeries(key, candles, status.wsOpen ? 'Binance WS' : srcTag);
+            const last = candles[candles.length - 1];
+            const asset = TV.data.getAsset(symbol);
+            if (asset && last && !status.wsOpen) {
+              asset.price = Number(last.close.toFixed(asset.decimals));
+              asset.isLive = true;
+              asset.dataSource = srcTag;
+            }
+            emit('candles', { symbol, timeframe, source: srcTag });
+            return true;
+          }
+        } catch (_) {}
+      }
+
+      // 2) Fallback: Coinbase Exchange genuine OHLCV candles
       if (map.coinbase) {
         try {
           const gran = COINBASE_GRAN[timeframe] || 3600;
-          const url = `https://api.exchange.coinbase.com/products/${map.coinbase}/candles?granularity=${gran}`;
-          const rows = await fetchJson(url, 7000);
-          if (Array.isArray(rows) && rows.length > 10) {
+          const rows = await fetchJson(`https://api.exchange.coinbase.com/products/${map.coinbase}/candles?granularity=${gran}`, 6500);
+          if (Array.isArray(rows) && rows.length > 5) {
             let candles = rows
               .slice(0, timeframe === '10m' || timeframe === '1M' ? 300 : 180)
               .reverse()
@@ -386,11 +644,9 @@
                 close: Number(k[4]),
                 volume: Math.round(Number(k[5]) * Number(k[4]) || 0)
               }));
-            if (timeframe === '10m') {
-              candles = aggregateCandles(candles, TF_MS['10m']).slice(-180);
-            } else if (timeframe === '1M') {
-              candles = aggregateMonthly(candles).slice(-180);
-            }
+            candles = (timeframe === '10m' || timeframe === '1M')
+              ? aggregateCandles(candles, timeframe).slice(-180)
+              : dedupeBars(candles, timeframe).slice(-180);
             TV.data.market.candles[key] = candles;
             persistCandleSeries(key, candles, 'Coinbase');
             emit('candles', { symbol, timeframe, source: 'Coinbase' });
@@ -414,131 +670,164 @@
     return Boolean(realCandlesLoaded[symbol + '__' + (tf || '1H')]);
   }
 
+  // ---- Multi-Stream Subscription Registry ----
   function binanceStreamName(symbol, tf) {
-    if (!symbol) return null;
-    const bin = symbol === GOLD_PROXY.symbol ? GOLD_PROXY.binance : (CRYPTO_MAP[symbol] && CRYPTO_MAP[symbol].binance);
-    if (!bin) return null;
+    if (!isCryptoSymbol(symbol)) return null;
+    const bin = CRYPTO_MAP[symbol].binance;
     const interval = BINANCE_INTERVAL[tf || '1H'] || '1h';
     return bin.toLowerCase() + '@kline_' + interval;
   }
 
-  function applyLiveKline(symbol, timeframe, k) {
-    if (!symbol || !k) return;
-    const price = Number(k.c);
-    if (!isFinite(price) || price <= 0) return;
-    const key = symbol + '__' + timeframe;
-    const list = TV.data.market.candles[key];
-    const barTime = Number(k.t);
-    const bar = {
-      time: timeframe === '10m' ? Math.floor(barTime / TF_MS['10m']) * TF_MS['10m'] : barTime,
-      open: Number(k.o),
-      high: Number(k.h),
-      low: Number(k.l),
-      close: price,
-      volume: Math.round(Number(k.q) || Number(k.v) || 0)
-    };
-    if (Array.isArray(list) && list.length) {
-      const last = list[list.length - 1];
-      if (bar.time === last.time) {
-        if (timeframe === '10m') {
-          last.high = Math.max(last.high, bar.high);
-          last.low = Math.min(last.low, bar.low);
-          last.close = bar.close;
-          last.volume = Math.max(last.volume, bar.volume);
-        } else {
-          list[list.length - 1] = bar;
+  function bybitKlineTopic(symbol, tf) {
+    if (!isMetalSymbol(symbol)) return null;
+    const iv = BYBIT_INTERVAL[tf || '1H'] || '60';
+    return `kline.${iv}.${METALS_MAP[symbol].bybit}`;
+  }
+
+  function rebuildDesiredStreams() {
+    desiredBinKlines.clear();
+    desiredBybitKlines.clear();
+
+    const addPair = (symbol, timeframe) => {
+      if (!symbol || !timeframe) return;
+      if (isCryptoSymbol(symbol)) {
+        const sn = binanceStreamName(symbol, timeframe);
+        if (sn) {
+          if (!desiredBinKlines.has(sn)) desiredBinKlines.set(sn, []);
+          const arr = desiredBinKlines.get(sn);
+          if (!arr.some((x) => x.symbol === symbol && x.timeframe === timeframe)) {
+            arr.push({ symbol, timeframe, isTenMin: timeframe === '10m' });
+          }
         }
-      } else if (bar.time > last.time) {
-        list.push(bar);
-        if (list.length > 260) list.shift();
-        if (k.x) persistCandleSeries(key, list, symbol === GOLD_PROXY.symbol ? GOLD_PROXY.label + ' WS' : 'Binance WS');
+      } else if (isMetalSymbol(symbol)) {
+        const tp = bybitKlineTopic(symbol, timeframe);
+        if (tp) {
+          if (!desiredBybitKlines.has(tp)) desiredBybitKlines.set(tp, []);
+          const arr = desiredBybitKlines.get(tp);
+          if (!arr.some((x) => x.symbol === symbol && x.timeframe === timeframe)) {
+            arr.push({ symbol, timeframe, isTenMin: timeframe === '10m' });
+          }
+        }
       }
-    }
-    const asset = TV.data.getAsset(symbol);
-    if (asset) {
-      const old = asset.price;
-      asset.price = Number(price.toFixed(asset.decimals));
-      asset.lastDir = asset.price > old ? 1 : asset.price < old ? -1 : asset.lastDir;
-      asset.isLive = true;
-      asset.dataSource = symbol === GOLD_PROXY.symbol ? GOLD_PROXY.label + ' WS' : 'Binance WS';
-    }
-    status.connected = true;
-    status.stale = false;
-    status.lastUpdate = Date.now();
-    dirty = true;
+    };
+
+    if (primaryTarget) addPair(primaryTarget.symbol, primaryTarget.timeframe);
+    refCounts.forEach((cnt, k) => {
+      if (cnt > 0) {
+        const [sym, tf] = k.split('__');
+        addPair(sym, tf);
+      }
+    });
+
+    const allActive = [...desiredBinKlines.keys(), ...desiredBybitKlines.keys()];
+    status.activeKlineStream = allActive.join(', ') || null;
+  }
+
+  function syncBinanceSubscriptions() {
+    if (!binWs || binWs.readyState !== 1) return;
+    const toSub = [];
+    const toUnsub = [];
+    desiredBinKlines.forEach((_, sn) => {
+      if (!subscribedBinKlines.has(sn)) toSub.push(sn);
+    });
+    subscribedBinKlines.forEach((sn) => {
+      if (!desiredBinKlines.has(sn)) toUnsub.push(sn);
+    });
+    try {
+      if (toUnsub.length) {
+        binWs.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: toUnsub, id: wsMsgSeq++ }));
+        toUnsub.forEach((sn) => subscribedBinKlines.delete(sn));
+      }
+      if (toSub.length) {
+        binWs.send(JSON.stringify({ method: 'SUBSCRIBE', params: toSub, id: wsMsgSeq++ }));
+        toSub.forEach((sn) => subscribedBinKlines.add(sn));
+      }
+    } catch (_) {}
+  }
+
+  function syncBybitSubscriptions() {
+    if (!bybitWs || bybitWs.readyState !== 1) return;
+    const toSub = [];
+    const toUnsub = [];
+    desiredBybitKlines.forEach((_, tp) => {
+      if (!subscribedBybitKlines.has(tp)) toSub.push(tp);
+    });
+    subscribedBybitKlines.forEach((tp) => {
+      if (!desiredBybitKlines.has(tp)) toUnsub.push(tp);
+    });
+    try {
+      if (toUnsub.length) {
+        bybitWs.send(JSON.stringify({ op: 'unsubscribe', args: toUnsub }));
+        toUnsub.forEach((tp) => subscribedBybitKlines.delete(tp));
+      }
+      if (toSub.length) {
+        bybitWs.send(JSON.stringify({ op: 'subscribe', args: toSub }));
+        toSub.forEach((tp) => subscribedBybitKlines.add(tp));
+      }
+    } catch (_) {}
+  }
+
+  function subscribeStream(symbol, tf) {
+    if (!isLiveSymbol(symbol)) return () => {};
+    const timeframe = tf || TV.store.state.timeframe || '1H';
+    const k = symbol + '__' + timeframe;
+    refCounts.set(k, (refCounts.get(k) || 0) + 1);
+    rebuildDesiredStreams();
+    syncBinanceSubscriptions();
+    syncBybitSubscriptions();
+    return function unsubscribe() {
+      const next = (refCounts.get(k) || 1) - 1;
+      if (next <= 0) refCounts.delete(k);
+      else refCounts.set(k, next);
+      rebuildDesiredStreams();
+      syncBinanceSubscriptions();
+      syncBybitSubscriptions();
+    };
   }
 
   function setActiveStream(symbol, tf) {
     const nextTf = tf || TV.store.state.timeframe || '1H';
-    activeKlineTarget = { symbol, timeframe: nextTf };
-    const nextStream = binanceStreamName(symbol, nextTf);
-    if (nextStream === activeKlineKey) return;
-    const prev = activeKlineKey;
-    activeKlineKey = nextStream;
-    status.activeKlineStream = nextStream;
-    if (ws && ws.readyState === 1) {
-      try {
-        if (prev) ws.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: [prev], id: wsMsgSeq++ }));
-        if (nextStream) ws.send(JSON.stringify({ method: 'SUBSCRIBE', params: [nextStream], id: wsMsgSeq++ }));
-      } catch (_) {}
-    }
+    primaryTarget = { symbol, timeframe: nextTf };
+    rebuildDesiredStreams();
+    syncBinanceSubscriptions();
+    syncBybitSubscriptions();
   }
 
-  function getPipelineStats() {
-    const cachedSeries = Object.keys(cacheMeta).length;
-    const lastAgo = status.lastUpdate ? Math.max(0, Date.now() - status.lastUpdate) : null;
-    const stale = Boolean(lastAgo !== null && lastAgo > 20000);
-    status.stale = stale;
-    return {
-      wsOpen: status.wsOpen,
-      connected: status.connected,
-      source: status.source,
-      stale,
-      lastMsgAgoMs: lastAgo,
-      activeKlineStream: activeKlineKey,
-      tickerStreamCount: Object.keys(CRYPTO_MAP).length + 1,
-      cachedSeries,
-      reconnectCount: status.reconnectCount
-    };
-  }
-
-  // Real-Time Multiplexed Binance WebSocket Stream (all @miniTicker + active @kline_<tf> on 1 socket)
+  // ---- WebSocket 1: Crypto (Binance Data Vision WS with main Binance fallback) ----
   function connectWebSocket() {
     if (typeof WebSocket === 'undefined') return;
-    if (ws) {
-      try { ws.close(); } catch (_) {}
-      ws = null;
+    if (binWs) {
+      try { binWs.close(); } catch (_) {}
+      binWs = null;
     }
-    const tickerStreams = [
-      ...Object.values(CRYPTO_MAP).map((m) => m.binance.toLowerCase() + '@miniTicker'),
-      GOLD_PROXY.binance.toLowerCase() + '@miniTicker'
-    ];
-    const initSym = (activeKlineTarget && activeKlineTarget.symbol) || TV.store.state.selectedSymbol || 'BTC/USDT';
-    const initTf = (activeKlineTarget && activeKlineTarget.timeframe) || TV.store.state.timeframe || '1H';
-    activeKlineKey = binanceStreamName(initSym, initTf);
-    activeKlineTarget = { symbol: initSym, timeframe: initTf };
-    status.activeKlineStream = activeKlineKey;
-    const allStreams = activeKlineKey ? [...tickerStreams, activeKlineKey] : tickerStreams;
-    const rev = { [GOLD_PROXY.binance]: GOLD_PROXY.symbol };
+    subscribedBinKlines.clear();
+
+    const tickerStreams = Object.values(CRYPTO_MAP).map((m) => m.binance.toLowerCase() + '@miniTicker');
+    rebuildDesiredStreams();
+    const klineStreams = Array.from(desiredBinKlines.keys());
+    const allStreams = [...tickerStreams, ...klineStreams];
+    const wsBase = BINANCE_WS_BASES[binWsIdx % BINANCE_WS_BASES.length];
+    const rev = {};
     Object.keys(CRYPTO_MAP).forEach((s) => { rev[CRYPTO_MAP[s].binance] = s; });
 
     try {
-      ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=' + allStreams.join('/'));
+      binWs = new WebSocket(`${wsBase}?streams=${allStreams.join('/')}`);
     } catch (_) {
       return;
     }
 
-    ws.onopen = () => {
-      reconnectAttempt = 0;
+    binWs.onopen = () => {
+      binReconnectAttempt = 0;
+      klineStreams.forEach((sn) => subscribedBinKlines.add(sn));
       status.wsOpen = true;
       status.connected = true;
       status.stale = false;
-      status.source = 'binance-ws';
       status.error = null;
-      emit('status', { ...status });
+      syncBinanceSubscriptions();
+      refreshConnectionStatus();
     };
 
-    ws.onmessage = (evt) => {
+    binWs.onmessage = (evt) => {
       if (!TV.store.state.liveRunning) return;
       try {
         const msg = JSON.parse(evt.data);
@@ -546,42 +835,217 @@
         if (!d) return;
         if (d.e === 'kline' && d.k) {
           const sym = rev[d.s];
-          if (sym && activeKlineTarget) applyLiveKline(sym, activeKlineTarget.timeframe, d.k);
+          if (!sym) return;
+          const nativeTf = BINANCE_REV_TF[d.k.i];
+          const barRaw = {
+            time: Number(d.k.t),
+            open: Number(d.k.o),
+            high: Number(d.k.h),
+            low: Number(d.k.l),
+            close: Number(d.k.c),
+            volume: Number(d.k.q) || Number(d.k.v) || 0
+          };
+          // Deliver directly to the native timeframe AND any subscribed 10m aggregator for this symbol
+          if (nativeTf) {
+            applyLiveKlineBar(sym, nativeTf, barRaw, Boolean(d.k.x), 'Binance WS', false);
+          }
+          if (d.k.i === '5m') {
+            const targets = desiredBinKlines.get(binanceStreamName(sym, '10m'));
+            if (targets && targets.some((t) => t.isTenMin)) {
+              applyLiveKlineBar(sym, '10m', barRaw, Boolean(d.k.x), 'Binance WS', true);
+            }
+          }
           return;
         }
         if (!d.s) return;
         const sym = rev[d.s];
         if (!sym) return;
-        status.stale = false;
         applyLivePrice(
           sym,
-          Number(d.c), // close / last price
-          Number(d.o), // 24h open
-          Number(d.h), // 24h high
-          Number(d.l), // 24h low
-          Number(d.q), // 24h quote volume
-          sym === GOLD_PROXY.symbol ? GOLD_PROXY.label + ' WS' : 'Binance WS'
+          Number(d.c),
+          Number(d.o),
+          Number(d.h),
+          Number(d.l),
+          Number(d.q),
+          'Binance WS',
+          true
         );
       } catch (_) {}
     };
 
-    ws.onerror = () => {
+    binWs.onerror = () => {
       status.wsOpen = false;
     };
 
-    ws.onclose = () => {
+    binWs.onclose = () => {
       status.wsOpen = false;
-      if (status.source === 'binance-ws') {
-        status.source = status.connected ? 'binance-rest' : 'connecting';
-        emit('status', { ...status });
-      }
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+      subscribedBinKlines.clear();
+      refreshConnectionStatus();
+      if (binReconnectTimer) clearTimeout(binReconnectTimer);
+      binReconnectAttempt = Math.min(binReconnectAttempt + 1, 5);
+      // Try alternate WS host on reconnect if primary dropped
+      binWsIdx = (binWsIdx + 1) % BINANCE_WS_BASES.length;
       status.reconnectCount++;
-      const delayMs = Math.min(30000, Math.round(2000 * Math.pow(2, reconnectAttempt - 1) + Math.random() * 600));
-      reconnectTimer = setTimeout(() => {
+      const delayMs = Math.min(30000, Math.round(1800 * Math.pow(2, binReconnectAttempt - 1) + Math.random() * 500));
+      binReconnectTimer = setTimeout(() => {
         if (TV.store.state.liveRunning) connectWebSocket();
       }, delayMs);
+    };
+  }
+
+  // ---- WebSocket 2: Genuine Gold & Silver OHLCV (Bybit V5 Public Linear WS) ----
+  function connectMetalsWebSocket() {
+    if (typeof WebSocket === 'undefined') return;
+    if (bybitWs) {
+      try { bybitWs.close(); } catch (_) {}
+      bybitWs = null;
+    }
+    if (bybitPingTimer) { clearInterval(bybitPingTimer); bybitPingTimer = null; }
+    subscribedBybitKlines.clear();
+
+    const rev = {};
+    Object.keys(METALS_MAP).forEach((s) => { rev[METALS_MAP[s].bybit] = s; });
+
+    try {
+      bybitWs = new WebSocket(BYBIT_WS_URL);
+    } catch (_) {
+      return;
+    }
+
+    bybitWs.onopen = () => {
+      bybitReconnectAttempt = 0;
+      status.metalsWsOpen = true;
+      status.connected = true;
+      status.stale = false;
+      status.error = null;
+      rebuildDesiredStreams();
+      const baseTopics = Object.values(METALS_MAP).map((m) => `tickers.${m.bybit}`);
+      const klineTopics = Array.from(desiredBybitKlines.keys());
+      try {
+        bybitWs.send(JSON.stringify({ op: 'subscribe', args: [...baseTopics, ...klineTopics] }));
+        klineTopics.forEach((tp) => subscribedBybitKlines.add(tp));
+      } catch (_) {}
+      bybitPingTimer = setInterval(() => {
+        if (bybitWs && bybitWs.readyState === 1) {
+          try { bybitWs.send(JSON.stringify({ op: 'ping' })); } catch (_) {}
+        }
+      }, 20000);
+      refreshConnectionStatus();
+    };
+
+    bybitWs.onmessage = (evt) => {
+      if (!TV.store.state.liveRunning) return;
+      try {
+        const msg = JSON.parse(evt.data);
+        if (!msg || !msg.topic || !msg.data) return;
+
+        // Live OHLCV kline bar updates: kline.<interval>.<XAUUSDT|XAGUSDT>
+        if (msg.topic.startsWith('kline.')) {
+          const parts = msg.topic.split('.');
+          const iv = parts[1];
+          const bybitSym = parts[2];
+          const sym = rev[bybitSym];
+          if (!sym) return;
+          const nativeTf = BYBIT_REV_TF[iv];
+          const label = METALS_MAP[sym].label + ' WS';
+          const items = Array.isArray(msg.data) ? msg.data : [msg.data];
+          items.forEach((k) => {
+            const barRaw = {
+              time: Number(k.start),
+              open: Number(k.open),
+              high: Number(k.high),
+              low: Number(k.low),
+              close: Number(k.close),
+              volume: Number(k.turnover) || Number(k.volume) || 0
+            };
+            if (nativeTf) {
+              applyLiveKlineBar(sym, nativeTf, barRaw, Boolean(k.confirm), label, false);
+            }
+            if (iv === '5') {
+              const targets = desiredBybitKlines.get(bybitKlineTopic(sym, '10m'));
+              if (targets && targets.some((t) => t.isTenMin)) {
+                applyLiveKlineBar(sym, '10m', barRaw, Boolean(k.confirm), label, true);
+              }
+            }
+          });
+          return;
+        }
+
+        // Live 24h ticker snapshots/deltas: tickers.<XAUUSDT|XAGUSDT>
+        if (msg.topic.startsWith('tickers.')) {
+          const bybitSym = msg.topic.split('.')[1];
+          const sym = rev[bybitSym];
+          if (!sym) return;
+          const d = msg.data;
+          const label = METALS_MAP[sym].label + ' WS';
+          const last = Number(d.lastPrice);
+          const asset = TV.data.getAsset(sym);
+          if (isFinite(last) && last > 0) {
+            applyLivePrice(
+              sym,
+              last,
+              d.prevPrice24h !== undefined ? Number(d.prevPrice24h) : NaN,
+              d.highPrice24h !== undefined ? Number(d.highPrice24h) : NaN,
+              d.lowPrice24h !== undefined ? Number(d.lowPrice24h) : NaN,
+              d.turnover24h !== undefined ? Number(d.turnover24h) : NaN,
+              label,
+              true
+            );
+          } else if (asset && asset.isLive) {
+            // Bybit delta frames may omit unchanged lastPrice while updating high/low/turnover
+            if (d.prevPrice24h !== undefined && Number(d.prevPrice24h) > 0) {
+              asset.prevClose = Number(Number(d.prevPrice24h).toFixed(asset.decimals));
+              asset.change = asset.price - asset.prevClose;
+              asset.changePct = asset.prevClose ? (asset.change / asset.prevClose) * 100 : 0;
+            }
+            if (d.highPrice24h !== undefined && Number(d.highPrice24h) > 0) asset.high24 = Number(Number(d.highPrice24h).toFixed(asset.decimals));
+            if (d.lowPrice24h !== undefined && Number(d.lowPrice24h) > 0) asset.low24 = Number(Number(d.lowPrice24h).toFixed(asset.decimals));
+            if (d.turnover24h !== undefined && Number(d.turnover24h) > 0) asset.vol = Math.round(Number(d.turnover24h));
+            dirty = true;
+          }
+        }
+      } catch (_) {}
+    };
+
+    bybitWs.onerror = () => {
+      status.metalsWsOpen = false;
+    };
+
+    bybitWs.onclose = () => {
+      status.metalsWsOpen = false;
+      subscribedBybitKlines.clear();
+      if (bybitPingTimer) { clearInterval(bybitPingTimer); bybitPingTimer = null; }
+      refreshConnectionStatus();
+      if (bybitReconnectTimer) clearTimeout(bybitReconnectTimer);
+      bybitReconnectAttempt = Math.min(bybitReconnectAttempt + 1, 5);
+      status.reconnectCount++;
+      const delayMs = Math.min(30000, Math.round(1800 * Math.pow(2, bybitReconnectAttempt - 1) + Math.random() * 500));
+      bybitReconnectTimer = setTimeout(() => {
+        if (TV.store.state.liveRunning) connectMetalsWebSocket();
+      }, delayMs);
+    };
+  }
+
+  function getPipelineStats() {
+    const lastAgo = status.lastUpdate ? Math.max(0, Date.now() - status.lastUpdate) : null;
+    const stale = Boolean(lastAgo !== null && lastAgo > 20000);
+    status.stale = stale;
+    return {
+      wsOpen: status.wsOpen,
+      metalsWsOpen: status.metalsWsOpen,
+      connected: status.connected,
+      source: status.source,
+      stale,
+      lastMsgAgoMs: lastAgo,
+      activeKlineStream: status.activeKlineStream,
+      subscribedCryptoKlines: Array.from(subscribedBinKlines),
+      subscribedMetalsKlines: Array.from(subscribedBybitKlines),
+      tickerStreamCount: Object.keys(CRYPTO_MAP).length + Object.keys(METALS_MAP).length,
+      cachedSeries: Object.keys(cacheMeta).length,
+      reconnectCount: status.reconnectCount,
+      klineBarUpdates: status.klineBarUpdates,
+      lastKlineAt: status.lastKlineAt,
+      lastKlineSymbol: status.lastKlineSymbol
     };
   }
 
@@ -595,12 +1059,12 @@
     const tfs = Object.keys(BINANCE_INTERVAL);
     const activeTf = TV.store.state.timeframe || '1H';
     tfs.filter((t) => t !== activeTf).forEach((t, i) => {
-      setTimeout(() => { loadCandles(symbol, t, false); }, 120 * (i + 1));
+      setTimeout(() => { loadCandles(symbol, t, false); }, 140 * (i + 1));
     });
   }
 
   function whenInitialReady(timeoutMs) {
-    const wait = timeoutMs || 1500;
+    const wait = timeoutMs || 1800;
     if (!initialReadyPromise) return Promise.resolve(false);
     return Promise.race([
       initialReadyPromise,
@@ -609,51 +1073,65 @@
   }
 
   function start() {
-    initialSymbol = TV.store.state.selectedSymbol || 'BTC/USDT';
-    initialTf = TV.store.state.timeframe || '1H';
+    const initSym = TV.store.state.selectedSymbol || 'BTC/USDT';
+    const initTf = TV.store.state.timeframe || '1H';
+    primaryTarget = { symbol: initSym, timeframe: initTf };
 
-    // 1. Open WebSocket & kick off priority fetches immediately in parallel
+    // 1. Open both real-time OHLCV WebSockets & kick off priority REST loads in parallel
     connectWebSocket();
+    connectMetalsWebSocket();
     const tickersP = refreshTickers();
-    const activeCandlesP = loadCandles(initialSymbol, initialTf, true);
+    const activeCandlesP = loadCandles(initSym, initTf, true);
+    const goldP = loadCandles('XAU/USD', '1H', true);
+    const silverP = loadCandles('XAG/USD', '1H', true);
 
-    initialReadyPromise = Promise.allSettled([tickersP, activeCandlesP]).then(() => true);
+    initialReadyPromise = Promise.allSettled([tickersP, activeCandlesP, goldP, silverP]).then(() => true);
 
-    // 2. Stagger-prefetch all timeframes for the active symbol + top pairs right after boot
+    // 2. Stagger-prefetch remaining timeframes & pairs
     activeCandlesP.finally(() => {
-      prefetchAllTimeframes(initialSymbol);
-      const secondary = [GOLD_PROXY.symbol, ...Object.keys(CRYPTO_MAP)].filter((s) => s !== initialSymbol);
+      prefetchAllTimeframes(initSym);
+      const secondary = [...Object.keys(METALS_MAP), ...Object.keys(CRYPTO_MAP)].filter((s) => s !== initSym);
       secondary.forEach((s, idx) => {
         setTimeout(() => {
           loadCandles(s, '1H', false);
           loadCandles(s, '1D', false);
-        }, 250 + idx * 140);
+        }, 280 + idx * 140);
       });
     });
 
-    // REST heartbeat fallback (every 8s if WS isn't open, every 30s sanity sync if WS is open)
+    // REST heartbeat fallback (every 8s if either WS is down, every 32s sanity sync when healthy)
     if (restPollTimer) clearInterval(restPollTimer);
     let count = 0;
     restPollTimer = setInterval(() => {
       if (!TV.store.state.liveRunning) return;
       count++;
-      if (!status.wsOpen || count % 4 === 0) {
+      if (!status.wsOpen || !status.metalsWsOpen || count % 4 === 0) {
         refreshTickers();
+      }
+      // If active metals WS is down, keep real OHLCV candles fresh via REST polling
+      if (!status.metalsWsOpen) {
+        refCounts.forEach((cnt, k) => {
+          if (cnt <= 0) return;
+          const [s, t] = k.split('__');
+          if (isMetalSymbol(s)) loadCandles(s, t, true);
+        });
       }
     }, 8000);
 
-    // Snappy throttled UI repaint pulse (~400ms) for immediate real-time feel
+    // Snappy throttled UI repaint pulse (~250ms) so live OHLC bars visibly tick in real time
     setInterval(() => {
       if (dirty && TV.store.state.liveRunning) {
         dirty = false;
         emit('tick', { ...status });
       }
-    }, 400);
+    }, 250);
   }
 
   function sourceLabel() {
+    if (status.wsOpen && status.metalsWsOpen) return 'Live · Binance + Bybit WS';
     switch (status.source) {
       case 'binance-ws': return 'Live · Binance WS';
+      case 'bybit-ws': return 'Live · Bybit Metals WS';
       case 'binance-rest': return 'Live · Binance API';
       case 'coinbase': return 'Live · Coinbase API';
       case 'coingecko': return 'Live · CoinGecko';
@@ -664,9 +1142,10 @@
 
   TV.live = {
     CRYPTO_MAP,
-    GOLD_PROXY,
+    METALS_MAP,
     status,
     isCryptoSymbol,
+    isMetalSymbol,
     isLiveSymbol,
     isRealCandles,
     loadCandles,
@@ -675,7 +1154,9 @@
     whenInitialReady,
     refreshTickers,
     connectWebSocket,
+    connectMetalsWebSocket,
     setActiveStream,
+    subscribeStream,
     getPipelineStats,
     start,
     onUpdate,
