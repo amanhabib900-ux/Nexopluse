@@ -197,14 +197,32 @@
     let pinchDist = null;
     let pinchAnchorX = null;
     let lastTotalBars = null;
+    let lastFirstBarTs = null;
+    let lastLastBarTs = null;
+    let followLive = true;
+    let taCacheKey = '';
+    let taCacheVal = null;
     let jumpBtnEl = null;
 
     const TF_SECONDS = { '1m': 60, '5m': 300, '10m': 600, '15m': 900, '1H': 3600, '4H': 14400, '1D': 86400, '1W': 604800, '1M': 2592000 };
 
     function offsetBounds(total, count) {
       const minOff = -Math.round(count * 0.85); // Generous future whitespace overscroll
-      const maxOff = Math.max(Math.round(count * 0.5), total - Math.max(10, Math.round(count * 0.35))); // Generous left overscroll
+      if (total <= 0) return { minOff, maxOff: minOff };
+      // Clamp strictly so viewStart >= 0 (earliest loaded candle flush at left edge, zero blank left void!)
+      const maxOff = Math.max(minOff, total - count - 0.5);
       return { minOff, maxOff };
+    }
+
+    function maybeBackfill(viewStart, total) {
+      if (total <= 0 || !TV.live || !TV.live.loadOlderCandles || !TV.live.isLiveSymbol(state.symbol)) return;
+      if (viewStart > 40) return;
+      if (TV.live.isHistoryExhausted && TV.live.isHistoryExhausted(state.symbol, state.timeframe)) return;
+      if (TV.live.isBackfilling && TV.live.isBackfilling(state.symbol, state.timeframe)) return;
+      TV.live.loadOlderCandles(state.symbol, state.timeframe).then((res) => {
+        if (res && res.loaded > 0) scheduleDraw();
+      });
+      scheduleDraw();
     }
 
     function centeredOffset(count) {
@@ -236,6 +254,7 @@
 
     function jumpToLatest() {
       stopInertia();
+      followLive = true;
       const target = centeredOffset(state.visibleCount);
       const startOff = state.rightOffset;
       const delta = target - startOff;
@@ -393,6 +412,7 @@
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr;
         canvas.height = h * dpr;
+        canvas.style.width = w + 'px';
         canvas.style.height = h + 'px';
       }
 
@@ -402,28 +422,78 @@
       const asset = TV.data.getAsset(state.symbol);
       const candles = TV.data.getCandles(state.symbol, state.timeframe);
       const total = candles.length;
-      const ta = total > 0 ? TV.ta.analyze(candles) : null;
-      const count = Math.max(18, Math.min(Math.max(90, total), state.visibleCount));
+      const firstBarTs = total > 0 ? candles[0].time : null;
+      const lastBarObjRef = total > 0 ? candles[total - 1] : null;
+      const lastBarTs = lastBarObjRef ? lastBarObjRef.time : null;
 
-      // Non-disruptive live candle roll: if user panned away from live center, keep their historical view locked
-      if (lastTotalBars !== null && total > lastTotalBars && total - lastTotalBars <= 3) {
-        const distFromCenter = Math.abs(state.rightOffset - centeredOffset(count));
-        if (distFromCenter > 2) {
-          state.rightOffset += (total - lastTotalBars);
+      // Fast full-history TA memoization (full lookback for EMA 20 / SMA 50 / BB / Fib / S/R, 60fps panning!)
+      let ta = null;
+      if (total > 0) {
+        const nextKey = `${state.symbol}|${state.timeframe}|${total}|${firstBarTs}|${lastBarTs}|${lastBarObjRef.close}|${lastBarObjRef.high}|${lastBarObjRef.low}|${lastBarObjRef.volume}`;
+        if (nextKey !== taCacheKey || !taCacheVal) {
+          taCacheVal = TV.ta.analyze(candles);
+          taCacheKey = nextKey;
+        }
+        ta = taCacheVal;
+      } else {
+        taCacheKey = '';
+        taCacheVal = null;
+      }
+
+      const maxVisCap = Math.max(90, Math.min(Math.max(240, total), 500));
+      const count = Math.max(18, Math.min(maxVisCap, state.visibleCount));
+
+      // Preserve exact visual scroll position across BOTH prepended history & appended live WS candles:
+      if (lastTotalBars !== null && total > lastTotalBars) {
+        if (lastFirstBarTs !== null && firstBarTs !== null && firstBarTs < lastFirstBarTs) {
+          // Older candles prepended on the LEFT: rightOffset is anchored from the newest bar so the view
+          // stays pinned to the exact same pixel X automatically! Shift user drawings by +prepended bars.
+          let prepended = 0;
+          for (let i = 0; i < total; i++) {
+            if (candles[i].time < lastFirstBarTs) prepended++;
+            else break;
+          }
+          if (prepended > 0) {
+            const lines = getCustomLines();
+            if (Array.isArray(lines) && lines.length) {
+              const shifted = lines.map((ln) => ({
+                ...ln,
+                i1: (Number(ln.i1) || 0) + prepended,
+                i2: (Number(ln.i2) || 0) + prepended
+              }));
+              TV.store.saveTrendlines(getTrendKey(), shifted);
+            }
+          }
+        } else if (lastLastBarTs !== null && lastBarTs !== null && lastBarTs > lastLastBarTs && !followLive) {
+          // Live WS bar appended on the RIGHT while user is scrolled back: keep historical view locked!
+          let appended = 0;
+          for (let i = total - 1; i >= 0; i--) {
+            if (candles[i].time > lastLastBarTs) appended++;
+            else break;
+          }
+          if (appended > 0) {
+            state.rightOffset += appended;
+            if (state.isDragging) state.dragStartOffset += appended;
+          }
         }
       }
       lastTotalBars = total;
+      lastFirstBarTs = firstBarTs;
+      lastLastBarTs = lastBarTs;
 
       const { minOff, maxOff } = offsetBounds(total, count);
       state.rightOffset = Math.max(minOff, Math.min(maxOff, state.rightOffset));
 
-      // Signed logical window: rightOffset = -count*0.5 centers latest candle (total-1) at exactly 50% canvas width
+      // Signed logical window: rightOffset = -count*0.5 centers latest candle (total-1) at ~50% canvas width
       const viewEnd = (total - 1) + 0.5 - state.rightOffset;
       const viewStart = viewEnd - count;
       const start = Math.max(0, Math.floor(viewStart));
       const end = Math.max(start, Math.min(total, Math.ceil(viewEnd)));
       const vis = candles.slice(start, end);
       const m = layoutMetrics(w, h);
+
+      // Lazy backfill older historical candles cleanly as user scrolls near the left edge
+      maybeBackfill(viewStart, total);
 
       // Background
       ctx.fillStyle = c.bg;
@@ -1259,12 +1329,16 @@
         state._autoPill = null;
       }
 
-      // Volume Panel
+      // Volume Panel (strictly clipped to drawable plot bounds padL..axisX)
       if (state.overlays.volume) {
         const vTop = m.padT + m.mainH + 4;
         const vH = m.volH - 6;
         let maxV = 1;
         for (let i = start; i < end; i++) maxV = Math.max(maxV, candles[i].volume);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(m.padL, vTop - 2, m.innerW, vH + 4);
+        ctx.clip();
         vis.forEach((cd, i) => {
           const x = xFor(start + i);
           const bh = (cd.volume / maxV) * vH;
@@ -1287,12 +1361,32 @@
           if (!st) { ctx.moveTo(vx, vy); st = true; } else ctx.lineTo(vx, vy);
         }
         ctx.stroke();
+        ctx.restore();
         ctx.fillStyle = c.axisText;
         ctx.textAlign = 'left';
         ctx.font = '10px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
         ctx.fillText('VOL ' + TV.data.formatCompact(ta.vol.lastVol), m.padL + 6, vTop + 10);
         state._indHits = state._indHits || [];
         state._indHits.push({ key: 'volume', label: 'Volume Bars', col: '#64748b', valText: TV.data.formatCompact(ta.vol.lastVol), x: m.padL + 2, y: vTop, w: 96, h: 16 });
+      }
+
+      // Non-blocking historical backfill indicator pill on left edge while fetching older candles
+      if (TV.live && TV.live.isBackfilling && TV.live.isBackfilling(state.symbol, state.timeframe)) {
+        ctx.save();
+        const msg = '← Loading older history…';
+        ctx.font = '600 10.5px Inter, -apple-system, sans-serif';
+        const bw = ctx.measureText(msg).width + 18;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(m.padL + 8, m.padT + 22, bw, 22, 6);
+        else ctx.rect(m.padL + 8, m.padT + 22, bw, 22);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#38bdf8';
+        ctx.textAlign = 'left';
+        ctx.fillText(msg, m.padL + 17, m.padT + 36.5);
+        ctx.restore();
       }
 
       // Oscillator & Momentum Sub-Panels (dynamic stacked layout)
@@ -1488,6 +1582,10 @@
         ctx.fillText(String(lv), axisX + 6, yR(lv) + 3);
       });
 
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, width, height);
+      ctx.clip();
       ctx.strokeStyle = c.rsiLine;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -1498,6 +1596,7 @@
         if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
       }
       ctx.stroke();
+      ctx.restore();
       const latest = rsiArr[end - 1];
       ctx.fillStyle = c.rsiLine;
       ctx.textAlign = 'left';
@@ -1510,6 +1609,10 @@
       ctx.fillRect(left, top, width, height);
       ctx.strokeStyle = c.border;
       ctx.strokeRect(left, top, width, height);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, width, height);
+      ctx.clip();
 
       let maxAbs = 0.0001;
       for (let i = start; i < end; i++) {
@@ -1537,6 +1640,7 @@
       }
       drawSeries(ctx, macdObj.line, start, end, xFor, yM, c.macdLine, 1.3);
       drawSeries(ctx, macdObj.signal, start, end, xFor, yM, c.macdSig, 1.3);
+      ctx.restore();
 
       const ll = macdObj.line[end - 1];
       const ls = macdObj.signal[end - 1];
@@ -1590,7 +1694,12 @@
         ctx.fillText(opts.compact ? TV.data.formatCompact(max) : max.toFixed(Math.abs(max) < 1 ? 4 : 1), axisX + 6, top + 10);
         ctx.fillText(opts.compact ? TV.data.formatCompact(min) : min.toFixed(Math.abs(min) < 1 ? 4 : 1), axisX + 6, top + height - 3);
       }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, width, height);
+      ctx.clip();
       seriesList.forEach((s) => drawSeries(ctx, s.arr, start, end, xFor, yO, s.col, 1.35));
+      ctx.restore();
       ctx.fillStyle = seriesList[0] ? seriesList[0].col : c.axisText;
       ctx.font = 'bold 10px ' + getComputedStyle(document.documentElement).getPropertyValue('--font-mono');
       ctx.fillText(opts.label || '', left + 6, top + 12);
@@ -1865,6 +1974,7 @@
         const dx = p.x - state.dragStartX;
         const candlesPerPx = (state._map.totalSlots || state._map.count) / Math.max(1, state._map.m.innerW);
         state.rightOffset = state.dragStartOffset + dx * candlesPerPx;
+        if (Math.abs(dx) > 3) followLive = false;
         const nowTs = performance.now();
         const dt = Math.max(4, nowTs - lastPanTs);
         const instantVel = ((p.x - lastPanX) * candlesPerPx) * (16.667 / dt);
@@ -1995,14 +2105,17 @@
         return;
       }
 
-      // Click active indicator legend/line in cursor mode to open Remove context menu
+      // Indicator legend pills open Remove menu immediately; plotted indicator lines only open on a short click (<4px)
+      // so dragging across EMA/SMA/BB curves always pans the chart smoothly!
       closeLevelPopover();
       closeIndCtxMenu();
       const indHit = hitTestIndicator(p);
-      if (indHit) {
+      const isLegendPill = indHit && (state._indHits || []).some((hb) => p.x >= hb.x && p.x <= hb.x + hb.w && p.y >= hb.y && p.y <= hb.y + hb.h);
+      if (isLegendPill) {
         openIndCtxMenu(indHit, p);
         return;
       }
+      state._pendingIndHit = indHit ? { hit: indHit, p } : null;
 
       // Select / drag an existing drawing object when in cursor mode
       const hit = hitTestDrawing(p);
@@ -2048,8 +2161,18 @@
         draw();
         return;
       }
+      const movedDist = wasPanning ? Math.hypot((e ? getPos(e).x : lastPanX) - state.dragStartX, (e ? getPos(e).y : state.dragStartY) - state.dragStartY) : 999;
       state.isDragging = false;
       state.isScalingPrice = false;
+      if (state._pendingIndHit) {
+        const pending = state._pendingIndHit;
+        state._pendingIndHit = null;
+        if (wasPanning && movedDist < 4) {
+          openIndCtxMenu(pending.hit, pending.p);
+          panVel = 0;
+          return;
+        }
+      }
       if (state.draggingDraw) {
         state.draggingDraw = null;
         if (typeof renderObjMgr === 'function') renderObjMgr();
@@ -2108,6 +2231,7 @@
         const tx = e.touches[0].clientX - rect.left;
         const candlesPerPx = (state._map.totalSlots || state._map.count) / Math.max(1, state._map.m.innerW);
         state.rightOffset = state.dragStartOffset + (tx - state.dragStartX) * candlesPerPx;
+        if (Math.abs(tx - state.dragStartX) > 3) followLive = false;
         const nowTs = performance.now();
         const dt = Math.max(4, nowTs - lastPanTs);
         panVel = panVel * 0.45 + Math.max(-14, Math.min(14, ((tx - lastPanX) * candlesPerPx) * (16.667 / dt))) * 0.55;
@@ -2300,7 +2424,8 @@
       const candles = TV.data.getCandles(state.symbol, state.timeframe);
       const total = candles.length || 180;
       const oldCount = state.visibleCount;
-      const nextCount = Math.max(18, Math.min(Math.max(120, total), Math.round(oldCount * factor)));
+      const maxZoomOut = Math.max(120, Math.min(Math.max(240, total), 500));
+      const nextCount = Math.max(18, Math.min(maxZoomOut, Math.round(oldCount * factor)));
       if (nextCount === oldCount) return;
 
       // Lock exact floating bar index under cursor/midpoint so zoom never resets pan offset
@@ -2335,6 +2460,7 @@
         const candles = TV.data.getCandles(state.symbol, state.timeframe);
         const shift = e.deltaX * 0.16;
         if (Math.abs(shift) > 0.05) {
+          followLive = false;
           const { minOff, maxOff } = offsetBounds(candles.length, state.visibleCount);
           state.rightOffset = Math.max(minOff, Math.min(maxOff, state.rightOffset - shift));
           draw();
@@ -2371,6 +2497,7 @@
       }
       state.visibleCount = defaultVisible;
       state.rightOffset = centeredOffset(defaultVisible);
+      followLive = true;
       state.autoScale = true;
       state.manualScaleMin = null;
       state.manualScaleMax = null;
@@ -2855,6 +2982,11 @@
         stopInertia();
         state.symbol = sym;
         lastTotalBars = null;
+        lastFirstBarTs = null;
+        lastLastBarTs = null;
+        followLive = true;
+        taCacheKey = '';
+        taCacheVal = null;
         state.rightOffset = centeredOffset(state.visibleCount);
         state.pendingPoint = null;
         state.selectedDrawIdx = -1;
@@ -2865,6 +2997,11 @@
         stopInertia();
         state.timeframe = tf;
         lastTotalBars = null;
+        lastFirstBarTs = null;
+        lastLastBarTs = null;
+        followLive = true;
+        taCacheKey = '';
+        taCacheVal = null;
         state.rightOffset = centeredOffset(state.visibleCount);
         state.pendingPoint = null;
         state.selectedDrawIdx = -1;

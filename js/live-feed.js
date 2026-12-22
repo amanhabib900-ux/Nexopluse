@@ -38,6 +38,51 @@
   const COINBASE_GRAN = { '1m': 60, '5m': 300, '10m': 300, '15m': 900, '1H': 3600, '4H': 21600, '1D': 86400, '1W': 86400, '1M': 86400 };
   const TF_MS = { '1m': 60000, '5m': 300000, '10m': 600000, '15m': 900000, '1H': 3600000, '4H': 14400000, '1D': 86400000, '1W': 604800000, '1M': 2592000000 };
 
+  // Configurable max historical candles held in memory per timeframe (no premature 180/260-bar truncation!)
+  const MAX_HISTORY_BY_TF = {
+    '1m': 3000,
+    '5m': 3000,
+    '10m': 2500,
+    '15m': 3000,
+    '1H': 4000,
+    '4H': 3000,
+    '1D': 2500,
+    '1W': 1000,
+    '1M': 600
+  };
+  const INITIAL_FETCH_LIMIT = 500;
+  const BACKFILL_PAGE_LIMIT = 500;
+
+  function getMaxHistory(tf) {
+    return MAX_HISTORY_BY_TF[tf || '1H'] || 3000;
+  }
+
+  function setMaxHistory(tf, limit) {
+    const n = Math.max(200, Math.min(20000, Math.round(Number(limit) || 0)));
+    if (tf && MAX_HISTORY_BY_TF[tf] !== undefined) MAX_HISTORY_BY_TF[tf] = n;
+    return getMaxHistory(tf);
+  }
+
+  // Merge incoming candles into existing history, deduplicated by timestamp & sorted ascending
+  function mergeBars(existing, incoming, tf, maxBars) {
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (let i = 0; i < existing.length; i++) {
+        const nb = normalizeBar(existing[i], tf);
+        if (nb) map.set(nb.time, nb);
+      }
+    }
+    if (Array.isArray(incoming)) {
+      for (let i = 0; i < incoming.length; i++) {
+        const nb = normalizeBar(incoming[i], tf);
+        if (nb) map.set(nb.time, nb);
+      }
+    }
+    const merged = Array.from(map.values()).sort((a, b) => a.time - b.time);
+    const cap = maxBars || getMaxHistory(tf);
+    return merged.length > cap ? merged.slice(merged.length - cap) : merged;
+  }
+
   function monthStartUtc(ts) {
     const d = new Date(ts);
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
@@ -140,6 +185,9 @@
   const LEGACY_CACHE_KEYS = ['np_kline_cache_v1'];
   const CACHE_MAX_SERIES = 32;
   let candleFetchInFlight = {};
+  const backfillInFlight = {};     // key -> Promise
+  const historyExhausted = {};     // key -> boolean (true only when API genuinely returns no earlier candles)
+  const backfillCooldownUntil = {}; // key -> timestamp ms (rate-limit / error backoff)
   const realCandlesLoaded = {}; // key: sym__tf -> timestamp fetched from verified exchange API/WS
   const candleSource = {};      // key: sym__tf -> label
   const cacheMeta = {};
@@ -198,7 +246,7 @@
         existing[key] = {
           ts: cacheMeta[key],
           src: candleSource[key],
-          rows: candles.slice(-180).map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume])
+          rows: candles.slice(-300).map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume])
         };
         const keys = Object.keys(existing).sort((a, b) => (existing[b].ts || 0) - (existing[a].ts || 0));
         const trimmed = {};
@@ -291,6 +339,7 @@
       if (!Array.isArray(list) || !list.length) return;
       const last = list[list.length - 1];
       const nextBucket = bucketTime(now, tf);
+      const maxBars = getMaxHistory(tf);
       if (nextBucket > last.time) {
         list.push({
           time: nextBucket,
@@ -300,7 +349,7 @@
           close: asset.price,
           volume: 0
         });
-        if (list.length > 260) list.shift();
+        if (list.length > maxBars) list.shift();
       } else {
         last.close = asset.price;
         if (asset.price > last.high) last.high = asset.price;
@@ -354,7 +403,8 @@
         }
       } else if (nb.time > last.time) {
         list.push(nb);
-        if (list.length > 260) list.shift();
+        const maxBars = getMaxHistory(targetTf);
+        if (list.length > maxBars) list.shift();
       } else {
         // Out-of-order older bar: merge/ignore safely if already inside history
         const idx = list.findIndex((b) => b.time === nb.time);
@@ -537,7 +587,7 @@
     const m = METALS_MAP[symbol];
     if (!m) return false;
     const iv = BYBIT_INTERVAL[timeframe] || '60';
-    const limit = timeframe === '10m' ? 360 : 180;
+    const limit = timeframe === '10m' ? Math.min(1000, INITIAL_FETCH_LIMIT * 2) : INITIAL_FETCH_LIMIT;
     const bust = force ? `&_ts=${Date.now()}` : '';
     const url = `${BYBIT_REST_BASE}/v5/market/kline?category=linear&symbol=${m.bybit}&interval=${iv}&limit=${limit}${bust}`;
     try {
@@ -545,7 +595,7 @@
       const rows = res && res.retCode === 0 && res.result && Array.isArray(res.result.list) ? res.result.list : null;
       if (!rows || rows.length < 5) return false;
       // Bybit returns newest-first: [startTime, open, high, low, close, volume, turnover]
-      let candles = rows
+      let incoming = rows
         .slice()
         .reverse()
         .map((k) => ({
@@ -556,13 +606,14 @@
           close: Number(k[4]),
           volume: Math.round(Number(k[6]) || Number(k[5]) || 0)
         }));
-      candles = timeframe === '10m'
-        ? aggregateCandles(candles, '10m').slice(-180)
-        : dedupeBars(candles, timeframe).slice(-180);
-      if (!candles.length) return false;
-      TV.data.market.candles[key] = candles;
-      persistCandleSeries(key, candles, status.metalsWsOpen ? m.label + ' WS' : m.label);
-      const last = candles[candles.length - 1];
+      incoming = timeframe === '10m'
+        ? aggregateCandles(incoming, '10m')
+        : dedupeBars(incoming, timeframe);
+      if (!incoming.length) return false;
+      const merged = mergeBars(TV.data.market.candles[key], incoming, timeframe, getMaxHistory(timeframe));
+      TV.data.market.candles[key] = merged;
+      persistCandleSeries(key, merged, status.metalsWsOpen ? m.label + ' WS' : m.label);
+      const last = merged[merged.length - 1];
       const asset = TV.data.getAsset(symbol);
       if (asset && last && !status.metalsWsOpen) {
         asset.price = Number(last.close.toFixed(asset.decimals));
@@ -592,15 +643,15 @@
 
       const map = CRYPTO_MAP[symbol];
       const interval = BINANCE_INTERVAL[timeframe] || '1h';
-      const limit = timeframe === '10m' ? 360 : 180;
+      const limit = timeframe === '10m' ? Math.min(1000, INITIAL_FETCH_LIMIT * 2) : INITIAL_FETCH_LIMIT;
       const bust = force ? `&_ts=${Date.now()}` : '';
 
       // 1) Binance Data Vision (CORS-open, fast) then Binance main
       for (const base of BINANCE_REST_BASES) {
         try {
-          const rows = await fetchJson(`${base}/api/v3/klines?symbol=${map.binance}&interval=${interval}&limit=${limit}${bust}`, 6500);
+          const rows = await fetchJson(`${base}/api/v3/klines?symbol=${map.binance}&interval=${interval}&limit=${limit}${bust}`, 7000);
           if (Array.isArray(rows) && rows.length > 5) {
-            let candles = rows.map((k) => ({
+            let incoming = rows.map((k) => ({
               time: Number(k[0]),
               open: Number(k[1]),
               high: Number(k[2]),
@@ -608,13 +659,15 @@
               close: Number(k[4]),
               volume: Math.round(Number(k[7]) || Number(k[5]) || 0)
             }));
-            candles = timeframe === '10m'
-              ? aggregateCandles(candles, '10m').slice(-180)
-              : dedupeBars(candles, timeframe).slice(-180);
+            incoming = timeframe === '10m'
+              ? aggregateCandles(incoming, '10m')
+              : dedupeBars(incoming, timeframe);
             const srcTag = base.includes('vision') ? 'Binance Vision' : 'Binance';
-            TV.data.market.candles[key] = candles;
-            persistCandleSeries(key, candles, status.wsOpen ? 'Binance WS' : srcTag);
-            const last = candles[candles.length - 1];
+            // Merge into existing history so refreshes never wipe backfilled older candles!
+            const merged = mergeBars(TV.data.market.candles[key], incoming, timeframe, getMaxHistory(timeframe));
+            TV.data.market.candles[key] = merged;
+            persistCandleSeries(key, merged, status.wsOpen ? 'Binance WS' : srcTag);
+            const last = merged[merged.length - 1];
             const asset = TV.data.getAsset(symbol);
             if (asset && last && !status.wsOpen) {
               asset.price = Number(last.close.toFixed(asset.decimals));
@@ -633,8 +686,8 @@
           const gran = COINBASE_GRAN[timeframe] || 3600;
           const rows = await fetchJson(`https://api.exchange.coinbase.com/products/${map.coinbase}/candles?granularity=${gran}`, 6500);
           if (Array.isArray(rows) && rows.length > 5) {
-            let candles = rows
-              .slice(0, timeframe === '10m' || timeframe === '1M' ? 300 : 180)
+            let incoming = rows
+              .slice(0, 300)
               .reverse()
               .map((k) => ({
                 time: Number(k[0]) * 1000,
@@ -644,11 +697,12 @@
                 close: Number(k[4]),
                 volume: Math.round(Number(k[5]) * Number(k[4]) || 0)
               }));
-            candles = (timeframe === '10m' || timeframe === '1M')
-              ? aggregateCandles(candles, timeframe).slice(-180)
-              : dedupeBars(candles, timeframe).slice(-180);
-            TV.data.market.candles[key] = candles;
-            persistCandleSeries(key, candles, 'Coinbase');
+            incoming = (timeframe === '10m' || timeframe === '1M')
+              ? aggregateCandles(incoming, timeframe)
+              : dedupeBars(incoming, timeframe);
+            const merged = mergeBars(TV.data.market.candles[key], incoming, timeframe, getMaxHistory(timeframe));
+            TV.data.market.candles[key] = merged;
+            persistCandleSeries(key, merged, 'Coinbase');
             emit('candles', { symbol, timeframe, source: 'Coinbase' });
             return true;
           }
@@ -664,6 +718,163 @@
     } finally {
       delete candleFetchInFlight[key];
     }
+  }
+
+  // ---- Lazy Paginated Historical Backfill (loads older bars on scroll left) ----
+  async function loadOlderCandles(symbol, tf) {
+    if (!isLiveSymbol(symbol)) return { loaded: 0, exhausted: true };
+    const timeframe = tf || '1H';
+    const key = symbol + '__' + timeframe;
+    const existing = TV.data.market.candles[key];
+    if (!Array.isArray(existing) || !existing.length) return { loaded: 0, exhausted: false };
+    if (historyExhausted[key]) return { loaded: 0, exhausted: true };
+    if (backfillInFlight[key]) return backfillInFlight[key];
+    if (backfillCooldownUntil[key] && Date.now() < backfillCooldownUntil[key]) {
+      return { loaded: 0, exhausted: false };
+    }
+    const maxBars = getMaxHistory(timeframe);
+    if (existing.length >= maxBars) {
+      return { loaded: 0, exhausted: false, capped: true };
+    }
+
+    const earliestTime = existing[0].time;
+    const p = (async () => {
+      let older = [];
+      let srcTag = '';
+
+      if (isMetalSymbol(symbol)) {
+        const m = METALS_MAP[symbol];
+        const iv = BYBIT_INTERVAL[timeframe] || '60';
+        const limit = timeframe === '10m' ? Math.min(1000, BACKFILL_PAGE_LIMIT * 2) : BACKFILL_PAGE_LIMIT;
+        const url = `${BYBIT_REST_BASE}/v5/market/kline?category=linear&symbol=${m.bybit}&interval=${iv}&limit=${limit}&end=${earliestTime - 1}`;
+        try {
+          const res = await fetchJson(url, 8000);
+          const rows = res && res.retCode === 0 && res.result && Array.isArray(res.result.list) ? res.result.list : null;
+          if (rows && rows.length > 0) {
+            const parsed = rows
+              .slice()
+              .reverse()
+              .map((k) => ({
+                time: Number(k[0]),
+                open: Number(k[1]),
+                high: Number(k[2]),
+                low: Number(k[3]),
+                close: Number(k[4]),
+                volume: Math.round(Number(k[6]) || Number(k[5]) || 0)
+              }));
+            older = timeframe === '10m' ? aggregateCandles(parsed, '10m') : dedupeBars(parsed, timeframe);
+            srcTag = m.label;
+          } else if (res && res.retCode === 0) {
+            // Genuine start of asset history on Bybit
+            historyExhausted[key] = true;
+          }
+        } catch (_) {
+          backfillCooldownUntil[key] = Date.now() + 2000;
+          return { loaded: 0, exhausted: false };
+        }
+      } else {
+        const map = CRYPTO_MAP[symbol];
+        const interval = BINANCE_INTERVAL[timeframe] || '1h';
+        const limit = timeframe === '10m' ? Math.min(1000, BACKFILL_PAGE_LIMIT * 2) : BACKFILL_PAGE_LIMIT;
+        let fetchedOk = false;
+        for (const base of BINANCE_REST_BASES) {
+          try {
+            const rows = await fetchJson(`${base}/api/v3/klines?symbol=${map.binance}&interval=${interval}&limit=${limit}&endTime=${earliestTime - 1}`, 8000);
+            if (Array.isArray(rows)) {
+              fetchedOk = true;
+              if (rows.length === 0) {
+                historyExhausted[key] = true;
+              } else {
+                const parsed = rows.map((k) => ({
+                  time: Number(k[0]),
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Math.round(Number(k[7]) || Number(k[5]) || 0)
+                }));
+                older = timeframe === '10m' ? aggregateCandles(parsed, '10m') : dedupeBars(parsed, timeframe);
+                srcTag = base.includes('vision') ? 'Binance Vision' : 'Binance';
+              }
+              break;
+            }
+          } catch (_) {}
+        }
+        // Fallback: Coinbase Exchange historical window
+        if (!fetchedOk && map.coinbase) {
+          try {
+            const gran = COINBASE_GRAN[timeframe] || 3600;
+            const endSec = Math.floor((earliestTime - 1) / 1000);
+            const startSec = Math.max(0, endSec - gran * 280);
+            const url = `https://api.exchange.coinbase.com/products/${map.coinbase}/candles?granularity=${gran}&start=${new Date(startSec * 1000).toISOString()}&end=${new Date(endSec * 1000).toISOString()}`;
+            const rows = await fetchJson(url, 8000);
+            if (Array.isArray(rows)) {
+              fetchedOk = true;
+              if (rows.length === 0) {
+                historyExhausted[key] = true;
+              } else {
+                const parsed = rows
+                  .slice()
+                  .reverse()
+                  .map((k) => ({
+                    time: Number(k[0]) * 1000,
+                    low: Number(k[1]),
+                    high: Number(k[2]),
+                    open: Number(k[3]),
+                    close: Number(k[4]),
+                    volume: Math.round(Number(k[5]) * Number(k[4]) || 0)
+                  }));
+                older = (timeframe === '10m' || timeframe === '1M') ? aggregateCandles(parsed, timeframe) : dedupeBars(parsed, timeframe);
+                srcTag = 'Coinbase';
+              }
+            }
+          } catch (_) {}
+        }
+        if (!fetchedOk) {
+          backfillCooldownUntil[key] = Date.now() + 2000;
+          return { loaded: 0, exhausted: false };
+        }
+      }
+
+      // Strictly keep bars older than earliest currently loaded timestamp
+      const strictlyOlder = older.filter((b) => b.time < earliestTime);
+      if (!strictlyOlder.length) {
+        historyExhausted[key] = true;
+        emit('candles', { symbol, timeframe, source: srcTag || candleSource[key], prependedCount: 0, exhausted: true });
+        return { loaded: 0, exhausted: true };
+      }
+
+      const prevLen = existing.length;
+      const merged = mergeBars(strictlyOlder, TV.data.market.candles[key], timeframe, maxBars);
+      const prependedCount = Math.max(0, merged.length - prevLen);
+      TV.data.market.candles[key] = merged;
+      backfillCooldownUntil[key] = Date.now() + 350;
+      emit('candles', {
+        symbol,
+        timeframe,
+        source: srcTag || candleSource[key],
+        prependedCount,
+        earliestTime: merged[0].time,
+        exhausted: Boolean(historyExhausted[key])
+      });
+      return { loaded: prependedCount, exhausted: Boolean(historyExhausted[key]) };
+    })();
+
+    backfillInFlight[key] = p;
+    try {
+      return await p;
+    } finally {
+      delete backfillInFlight[key];
+      emit('backfill', { symbol, timeframe, active: false, exhausted: Boolean(historyExhausted[key]) });
+    }
+  }
+
+  function isBackfilling(symbol, tf) {
+    return Boolean(backfillInFlight[symbol + '__' + (tf || '1H')]);
+  }
+
+  function isHistoryExhausted(symbol, tf) {
+    return Boolean(historyExhausted[symbol + '__' + (tf || '1H')]);
   }
 
   function isRealCandles(symbol, tf) {
@@ -1143,12 +1354,18 @@
   TV.live = {
     CRYPTO_MAP,
     METALS_MAP,
+    MAX_HISTORY_BY_TF,
+    getMaxHistory,
+    setMaxHistory,
     status,
     isCryptoSymbol,
     isMetalSymbol,
     isLiveSymbol,
     isRealCandles,
     loadCandles,
+    loadOlderCandles,
+    isBackfilling,
+    isHistoryExhausted,
     prefetch,
     prefetchAllTimeframes,
     whenInitialReady,
